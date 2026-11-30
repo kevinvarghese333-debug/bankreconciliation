@@ -32,8 +32,20 @@ say "Bank Reco installer — publishing at https://$DOMAIN$SUBPATH/"
 # ------------------------------------------------------------------ 1. packages + Docker
 say "Checking system packages"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq curl ca-certificates dnsutils sqlite3 >/dev/null
+# The server may be running its own automatic updates; wait for the package lock instead of failing.
+apt_wait() {
+  for _ in $(seq 1 60); do
+    fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/lib/dpkg/lock >/dev/null 2>&1 || return 0
+    sleep 5
+  done
+}
+if command -v curl >/dev/null && command -v dig >/dev/null && command -v sqlite3 >/dev/null; then
+  :   # already installed: nothing to fetch
+else
+  apt_wait
+  apt-get -o DPkg::Lock::Timeout=300 update -qq
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq curl ca-certificates dnsutils sqlite3 >/dev/null
+fi
 if ! command -v docker >/dev/null; then
   say "Installing Docker"
   curl -fsSL https://get.docker.com | sh >/dev/null
