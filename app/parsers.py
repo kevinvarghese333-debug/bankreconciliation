@@ -516,12 +516,40 @@ SUMMARY_WORDS = {"opening", "total", "closing"}
 INSTR_DATE_RE = re.compile(r"Dt\.?\s*:?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{2,4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})")
 
 
+def _dates_in(text: str) -> list[date]:
+    out = []
+    for d_, m_, y_ in re.findall(r"\b(\d{1,2})[-/. ](\d{1,2}|[A-Za-z]{3})[-/. ](\d{4})\b", text or ""):
+        try:
+            mm = int(m_) if m_.isdigit() else datetime.strptime(m_[:3].title(), "%b").month
+            out.append(date(int(y_), mm, int(d_)))
+        except ValueError:
+            pass
+    return sorted(set(out))
+
+
+def _blank_book(title: str) -> dict:
+    """A bank book for a day with no entries: the ERP prints no rows and no opening or closing balance.
+    The balance did not move; the reconciliation takes it from the previous day's book closing."""
+    printed = _dates_in(title)
+    return {"ok": True, "blank": True, "blank_parts": 1, "rows": [], "company": "", "title": (title or "").strip(),
+            "opening": 0.0, "closing": 0.0, "total_receipts": 0.0, "total_payments": 0.0,
+            "period_from": printed[0] if printed else None, "period_to": printed[-1] if printed else None,
+            "branches": [],
+            "checks": [check("ok", "BOOK_BLANK", "The bank book has no entries and prints no balance: read as a day "
+                                                 "with no entries (balance = previous day's closing).")]}
+
+
 def parse_bank_book(path: str | Path) -> dict:
     checks: list[dict] = []
     df = read_sheet(path)
     hdr = _find_header(df, [["vchrnum", "voucherno", "vchrno", "voucher"],
                             ["debit", "dr"], ["credit", "cr"], ["narration"]])
     if hdr is None:
+        text = " ".join(str(c) for row in df.itertuples(index=False) for c in row if not pd.isna(c))
+        amounts = sum(1 for row in df.itertuples(index=False) for c in row
+                      if not pd.isna(c) and re.fullmatch(r"\s*-?[\d,]+\.\d{2}\s*", str(c)))
+        if re.search(r"bank\s*book", text, re.I) and amounts < 3:
+            return _blank_book(text)          # the ERP printed only its title: no entries that day
         return {"ok": False, "rows": [], "checks": [check("error", "BOOK_HEADER",
                 "Could not find the bank book header row (Tran.Date / Vchr.Num. / Debit / Credit). "
                 "Is this the ERP Bank Book export?")]}
@@ -684,6 +712,8 @@ def parse_bank_book(path: str | Path) -> dict:
         b.pop("_run", None)
     for b in branches.values():
         b.pop("_run", None)
+    if not have_summary and not rows:
+        return _blank_book(title)
     if not have_summary:
         opening = 0.0
         closing = round(sum(r["receipt"] - r["payment"] for r in rows), 2)
@@ -749,6 +779,12 @@ def parse_bank_books(paths, names=None) -> dict:
         checks += [dict(c, message=f"[{n}] {c['message']}") for c in b.get("checks", [])]
     if not all(b.get("ok") for b in books):
         return {"ok": False, "rows": [], "checks": checks}
+    blank_parts = sum(b.get("blank_parts", 0) for b in books)
+    known = [b for b in books if not b.get("blank")]
+    if known and len({(b["period_from"], b["period_to"]) for b in known}) == 1:
+        for b in books:
+            if b.get("blank") and b["period_from"] is None:
+                b["period_from"], b["period_to"] = known[0]["period_from"], known[0]["period_to"]
     periods = {(b["period_from"], b["period_to"]) for b in books}
     if len(periods) > 1:
         checks.append(check("error", "BOOK_PERIODS_DIFFER",
@@ -759,7 +795,7 @@ def parse_bank_books(paths, names=None) -> dict:
     for i, (n, b) in enumerate(zip(names, books)):
         for r in b["rows"]:
             rows.append(dict(r, book_no=i + 1, book_name=n))
-    opening = round(sum(b["opening"] for b in books), 2)
+    opening = round(sum(b["opening"] for b in books), 2)   # a blank book counts 0 here; the engine adds its balance
     closing = round(sum(b["closing"] for b in books), 2)
     checks.append(check("ok", "BOOKS_COMBINED",
                         f"{len(books)} bank books read together: " + "; ".join(
@@ -773,6 +809,7 @@ def parse_bank_books(paths, names=None) -> dict:
         "total_payments": round(sum(b["total_payments"] for b in books), 2),
         "period_from": first["period_from"], "period_to": first["period_to"],
         "branches": _merge_branches(books),
+        "blank_parts": blank_parts, "blank": blank_parts == len(books),
     }
 
 

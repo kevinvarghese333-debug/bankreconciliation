@@ -137,6 +137,22 @@ CREATE TABLE IF NOT EXISTS alert_reads (
     read_at TEXT NOT NULL,
     PRIMARY KEY (alert_id, username)
 );
+CREATE TABLE IF NOT EXISTS announcements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- shown once to every user at their next login (e.g. a new branch)
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    data_json TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS announcement_seen (
+    announcement_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    PRIMARY KEY (announcement_id, username)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

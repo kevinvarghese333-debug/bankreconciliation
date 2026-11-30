@@ -296,3 +296,48 @@ details summary { cursor: pointer; font-weight: 500; }
   .sidebar, .top, .actions, .tabs, .toolbar, .selbar, .noprint { display: none !important; }
   body { background: #fff; } .panel { border: none; } .tabpane { display: block !important; } main { padding: 0; }
 }
+
+/* one-time announcement (new branch) */
+.ann { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px;
+       background: rgba(0,0,0,0.55); backdrop-filter: blur(3px); animation: annFade .3s ease both; }
+.ann.out { animation: annFade .25s ease reverse both; }
+.ann-card { width: min(420px, 100%); background: var(--surface); border-radius: 22px; overflow: hidden;
+            box-shadow: 0 30px 80px rgba(0,0,0,0.35); animation: annPop .55s cubic-bezier(.2,1.4,.4,1) .05s both; }
+.ann-stage { position: relative; height: 170px; background: var(--black); overflow: hidden; display: grid; place-items: center; }
+.ann-glow { position: absolute; inset: -40% -20% auto; height: 160%;
+            background: radial-gradient(50% 45% at 50% 70%, rgba(252,59,0,.75) 0%, rgba(255,113,69,.25) 45%, rgba(0,0,0,0) 75%);
+            animation: annGlow 2.4s ease-in-out .3s infinite alternate; }
+.ann-pin { position: relative; z-index: 2; filter: drop-shadow(0 10px 14px rgba(0,0,0,.45));
+           animation: annDrop .9s cubic-bezier(.3,1.6,.5,1) .25s both; }
+.ann-rings { position: absolute; z-index: 1; left: 50%; top: 128px; width: 0; height: 0; }
+.ann-rings span { position: absolute; left: -10px; top: -4px; width: 20px; height: 8px; border-radius: 50%;
+                  border: 2px solid rgba(255,113,69,.9); opacity: 0; animation: annRing 2.2s ease-out 1s infinite; }
+.ann-rings span:nth-child(2) { animation-delay: 1.7s; }
+.ann-rings span:nth-child(3) { animation-delay: 2.4s; }
+.ann-confetti { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.ann-confetti i { position: absolute; top: -12px; left: calc(4% + var(--i) * 5.3%); width: 7px; height: 11px; border-radius: 2px;
+                  background: var(--brand-3); opacity: 0;
+                  animation: annFall 1.9s cubic-bezier(.3,.6,.5,1) calc(.5s + var(--i) * 45ms) 1 both; }
+.ann-confetti i:nth-child(3n) { background: var(--kv-gold-bright); width: 6px; height: 6px; border-radius: 50%; }
+.ann-confetti i:nth-child(3n+1) { background: var(--white); }
+.ann-confetti i:nth-child(4n) { background: var(--brand); }
+.ann-body { padding: 22px 26px 24px; text-align: center; animation: annUp .5s ease .45s both; }
+.ann-kicker { font-weight: 500; font-size: 11.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--brand-ink); }
+.ann-body h2 { font-family: var(--font-brand); font-weight: 800; font-size: 30px; letter-spacing: -.02em; margin: 6px 0 4px; }
+.ann-sub { margin: 0 0 6px; color: var(--muted); }
+.ann-text { margin: 10px 0 18px; color: var(--muted); font-size: 14px; }
+.ann-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 10px 0 4px; }
+.ann-list span { background: var(--brand-tint); color: var(--ink); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+.ann-list em { font-style: normal; color: var(--muted); }
+.ann-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+@keyframes annFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes annPop { from { opacity: 0; transform: translateY(24px) scale(.92); } to { opacity: 1; transform: none; } }
+@keyframes annDrop { 0% { opacity: 0; transform: translateY(-120px) scale(.8); } 60% { opacity: 1; } 100% { transform: none; } }
+@keyframes annRing { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(7); } }
+@keyframes annGlow { from { opacity: .75; } to { opacity: 1; transform: scale(1.06); } }
+@keyframes annFall { 0% { opacity: 1; transform: translateY(0) rotate(0); } 100% { opacity: 0; transform: translateY(190px) rotate(320deg); } }
+@keyframes annUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .ann, .ann-card, .ann-pin, .ann-body, .ann-glow, .ann-rings span, .ann-confetti i { animation: none !important; }
+  .ann-confetti { display: none; }
+}

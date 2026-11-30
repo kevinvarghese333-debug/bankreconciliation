@@ -1281,3 +1281,62 @@ def test_app_is_read_only_while_rebuilding(conn, monkeypatch):
                    follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].endswith("/?busy=1")
     assert not conn.execute("SELECT 1 FROM runs").fetchone()
+
+
+def _blank_book_file(path, header=True):
+    """The ERP's bank book for a day with no entries: title (and maybe the column header), nothing else."""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["KAVITHA GROUP"])
+    ws.append(["Bank Book"])
+    if header:
+        ws.append(["Sl.No", "Branch", "Tran.Date", "Vchr.Num.", "Vchr.Type", "Name", "Instrument.Det",
+                   "Narration", "Debit", "Credit", "Balance"])
+    wb.save(path)
+
+
+def test_blank_days_on_both_sides_upload_every_day(conn, tmp_path):
+    """30-11-2026 report: days with no transactions could not be uploaded. Both files blank on two days in a row
+    (identical bytes), and a blank book on a day the bank has a line."""
+    d1, d2, d3, d4 = date(2026, 11, 26), date(2026, 11, 27), date(2026, 11, 28), date(2026, 11, 29)
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 5000, [_upi("633000000001", "ASHA", 300)],
+                      [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=300)])
+    for i, (hdr_b, hdr_k) in enumerate(((True, True), (False, False))):     # day 2, day 3: both sides blank
+        b, k = tmp_path / f"blank_b{i}.xlsx", tmp_path / f"blank_k{i}.xlsx"
+        _blank_statement(b, None, header=hdr_b, acc="1113")                 # no date printed: same bytes daily
+        _blank_book_file(k, header=hdr_k)
+        rid = run(conn, 1, b, k, confirmed=True)
+        row = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+        assert row["bank_close"] == bc and row["book_close"] == kc and brs(conn, rid)["clean"]
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 3
+    # day 4: the branch did nothing, but the bank shows a credit
+    b4, k4 = tmp_path / "s4.xlsx", tmp_path / "k4.xlsx"
+    write_statement(b4, d4, bc, [_upi("633000000009", "BINU", 200)])
+    _blank_book_file(k4)
+    r4 = run(conn, 1, b4, k4, confirmed=True)
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (r4,)).fetchone()
+    assert row["period_to"] == "2026-11-29" and row["book_close"] == kc and brs(conn, r4)["clean"]
+    assert any(c["code"] == "BOOK_BLANK_BANK_HAS_ENTRIES" for c in json.loads(row["checks_json"]))
+
+
+def test_new_branch_announced_once_to_each_user(conn):
+    admin = _client_setup()
+    t = _tok(admin, "/admin")
+    admin.post("/admin/users", data={"username": "staff1", "full_name": "Staff One", "role": "operator",
+                                     "password": "Temp-pass-123", "csrf_token": t})
+    t = _tok(admin, "/accounts")
+    admin.post("/accounts", data={"bank": "South Indian Bank", "acc_no": "0058073000001441", "csrf_token": t,
+                                  "nickname": "SIB 1441 · Kuzhuppilly", "kind": "collection", "branch": "Kuzhuppilly",
+                                  "notes": "", "active": "1"})
+    page = admin.get("/").text
+    assert 'id="ann"' in page and "Kuzhuppilly" in page and "New branch" in page
+    aid = conn.execute("SELECT id FROM announcements").fetchone()[0]
+    assert admin.post(f"/announcements/{aid}/seen", data={"csrf_token": _tok(admin, "/")}).status_code == 204
+    assert 'id="ann"' not in admin.get("/").text                     # once only
+    op, _ = _login("staff1", "Temp-pass-123")
+    op.post("/password", data={"current": "Temp-pass-123", "new": "staff1-own-pw1", "new2": "staff1-own-pw1",
+                               "csrf_token": _tok(op, "/me")})
+    assert "Kuzhuppilly" in op.get("/").text                          # every user sees it once
+    conn.execute("UPDATE users SET created_at='2099-01-01 00:00:00' WHERE username='staff1'")
+    assert 'id="ann"' not in op.get("/").text                         # not old news for someone newer

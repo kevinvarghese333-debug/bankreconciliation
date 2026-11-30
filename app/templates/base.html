@@ -60,6 +60,7 @@
     </main>
   </div>
 </div>
+{% if announce %}{% include "_announce.html" %}{% endif %}
 {% else %}
   {% block auth %}{% endblock %}
 {% endif %}

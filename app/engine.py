@@ -5,6 +5,7 @@ and every run can be reproduced or undone (latest first, in order).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -413,6 +414,48 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
         if can_ack:
             ackable.append(c)
 
+    # --- a blank bank book (no entries, no balances printed): the book balance did not move
+    if book.get("blank_parts"):
+        prev = latest_run(conn, account_id)
+        if not prev:
+            raise Blocked(checks + [dict(check(
+                "error", "BOOK_BLANK_FIRST",
+                "The bank book has no entries and prints no balance, so it cannot be the first day reconciled for "
+                "this account. Start from a day that has entries, then upload days without entries as they come."),
+                source="Cross-check")], [])
+        gap = round(prev["book_close"] - book["opening"], 2)        # the blank book(s)' balance
+        book["opening"] = round(book["opening"] + gap, 2)
+        book["closing"] = round(book["closing"] + gap, 2)
+        checks.append(dict(check("ok", "BOOK_BLANK_BALANCE",
+                                 f"Bank book has no entries: book balance taken as the previous closing "
+                                 f"₹{inr(prev['book_close'])}."), source="Cross-check"))
+    if book["period_from"] is None:          # no entries and no date printed in the book: take the statement's day
+        days = sorted({r["date"] for r in bank["rows"]}) or (bank.get("dates_printed") or [])
+        prev_ = latest_run(conn, account_id)
+        if not days and prev_:
+            # nothing shows the date: it is the next working day after the last one reconciled
+            x = date.fromisoformat(prev_["period_to"]) + timedelta(days=1)
+            listed = listed_holidays(conn)
+            while x.weekday() == 6 or x in listed:
+                x += timedelta(days=1)
+            days = [x]
+            checks.append(dict(check("warning", "DATE_ASSUMED",
+                                     f"Neither file shows a date (no entries, no date printed): taken as {x:%d-%m-%Y}, "
+                                     "the next working day after the last reconciled day."), source="Cross-check"))
+        if not days:
+            raise Blocked(checks + [dict(check(
+                "error", "NO_DATE",
+                "Neither file shows which day it is for (no entries and no date printed). Upload a file that shows "
+                "the date."), source="Cross-check")], [])
+        book["period_from"] = days[0]
+        book["period_to"] = days[0] if (days[-1] - days[0]).days <= 1 else days[-1]
+    if book.get("blank") and bank["rows"]:
+        checks.append(dict(check(
+            "warning", "BOOK_BLANK_BANK_HAS_ENTRIES",
+            f"The bank book has no entries, but the bank statement has {len(bank['rows'])} line(s). They stay open "
+            "until the branch books them (check the bank book was exported for the right date and branch)."),
+            source="Cross-check"))
+
     # --- a blank statement (no transactions, no balances printed): the bank balance did not move
     if bank.get("blank"):
         prev = latest_run(conn, account_id)
@@ -487,6 +530,14 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
     # --- same file must not be reconciled twice
     bh, kh = file_hash(bank_path), files_hash(book_path)
     singles = [] if isinstance(book_path, (str,)) else [(file_hash(p), "bank book") for p in book_path if p]
+    # A blank download (no entries) can be byte-for-byte the same on different days: tie its fingerprint to the
+    # account and day, so a genuinely new blank day is accepted and the same day twice is still refused.
+    day_tag = f"|blank|{account_id}|{book['period_from']}"
+    if bank.get("blank"):
+        bh = hashlib.sha256((bh + day_tag).encode()).hexdigest()
+    if book.get("blank_parts"):
+        kh = hashlib.sha256((kh + day_tag).encode()).hexdigest()
+        singles = []
     for h, label in ((bh, "bank statement"), (kh, "bank book"), *singles):
         prev = conn.execute("SELECT r.id, r.period_to, a.nickname FROM runs r JOIN accounts a ON a.id=r.account_id "
                             "WHERE r.bank_hash=? OR r.book_hash=?", (h, h)).fetchone()

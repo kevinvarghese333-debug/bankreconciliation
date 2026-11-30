@@ -16,7 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import db
+from . import announce, db
 from .parsers import norm, read_sheet
 
 BANKS = {
@@ -139,6 +139,7 @@ def parse_accounts(path: str, default_kind: str = "collection", default_bank: st
 def apply_import(conn, rows: list[dict], user: str) -> dict:
     added = updated = unchanged = 0
     notes = []
+    new_rows = []
     with db.tx(conn):
         for r in {(x["bank"], x["acc_no"]): x for x in rows}.values():
             old = conn.execute("SELECT * FROM accounts WHERE bank=? AND acc_no=?", (r["bank"], r["acc_no"])).fetchone()
@@ -148,6 +149,7 @@ def apply_import(conn, rows: list[dict], user: str) -> dict:
                              (r["bank"], r["acc_no"], r["nickname"], r["kind"], r["branch"], r["notes"],
                               r["active"], db.now()))
                 added += 1
+                new_rows.append(r)
                 continue
             used = conn.execute("SELECT COUNT(*) FROM runs WHERE account_id=?", (old["id"],)).fetchone()[0]
             kind = r["kind"]
@@ -163,6 +165,7 @@ def apply_import(conn, rows: list[dict], user: str) -> dict:
                          (*new, old["id"]))
             updated += 1
         db.audit(conn, user, "accounts_import", f"{added} added, {updated} updated, {unchanged} unchanged")
+        announce.new_accounts(conn, new_rows, user)
     return {"added": added, "updated": updated, "unchanged": unchanged, "notes": notes}
 
 

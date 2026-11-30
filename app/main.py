@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts_import, auth, batch, db, engine, rebuild, report, roles, sso
+from . import accounts_import, announce, auth, batch, db, engine, rebuild, report, roles, sso
 from .parsers import inr
 
 BASE = Path(__file__).resolve().parent
@@ -108,6 +108,21 @@ def _rebuild_job():
         c.close()
 
 
+# One-time (30-11-2026): new branch Kuzhuppilly, SIB …1441 (collection account), announced to every user.
+try:
+    if not db.get_setting(_c, "seed_kuzhuppilly_1441"):
+        if _c.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] and \
+                not _c.execute("SELECT 1 FROM accounts WHERE acc_no='0058073000001441'").fetchone():
+            _new = {"bank": "South Indian Bank", "acc_no": "0058073000001441", "nickname": "SIB 1441 · Kuzhuppilly",
+                    "kind": "collection", "branch": "Kuzhuppilly"}
+            _c.execute("INSERT INTO accounts(bank, acc_no, nickname, kind, branch, notes, created_at) VALUES (?,?,?,?,?,?,?)",
+                       (_new["bank"], _new["acc_no"], _new["nickname"], _new["kind"], _new["branch"],
+                        "New branch, opened November 2026", db.now()))
+            db.audit(_c, "system", "account_added", "South Indian Bank 0058073000001441 SIB 1441 · Kuzhuppilly (collection)")
+            announce.new_accounts(_c, [_new], "system")
+        db.set_setting(_c, "seed_kuzhuppilly_1441", db.now())
+except Exception as _e:
+    print("kuzhuppilly seed skipped:", _e)
 # One-time (20-10-2026): the ICICI collection account (NACH, dynamic UPI); its balance is swept to SIB …1113.
 try:
     if not db.get_setting(_c, "seed_icici_0993"):
@@ -237,6 +252,15 @@ def render(request: Request, name: str, **ctx):
                role_label=roles.LABELS.get(role, ""), full_name=getattr(request.state, "full_name", ""),
                can=lambda perm: roles.can(role, perm))
     ctx["maintenance"] = engine.MAINTENANCE
+    ctx["announce"] = None
+    if user(request):
+        c = conn()
+        try:
+            ctx["announce"] = announce.pending(c, user(request))
+        except Exception:  # never break a page over an announcement
+            pass
+        finally:
+            c.close()
     ctx["inbox_unread"] = 0
     if roles.can(role, "inbox") and user(request):
         c = conn()
@@ -640,6 +664,8 @@ def save_account(request: Request, bank: str = Form(...), acc_no: str = Form(...
             except Exception:
                 return redirect("/accounts", ("error", "That account already exists."), request)
             db.audit(c, user(request), "account_added", f"{bank} {acc_no} {nickname} ({kind})")
+            announce.new_accounts(c, [{"bank": bank.strip(), "acc_no": acc_no, "nickname": nickname.strip(),
+                                       "kind": kind, "branch": branch.strip()}], user(request))
     finally:
         c.close()
     return redirect("/accounts", ("ok", "Account saved."), request)
@@ -1630,6 +1656,18 @@ def inbox_read(request: Request, alert_id: str = Form("all"), csrf_token: str = 
     if next.startswith("/runs/") and next[6:].split("#")[0].isdigit():
         return redirect(next)
     return redirect("/inbox?show=" + ("all" if alert_id != "all" else "unread"))
+
+
+@app.post("/announcements/{aid}/seen")
+def announcement_seen(request: Request, aid: int, csrf_token: str = Form("")):
+    if not user(request) or not check_csrf(request, csrf_token):
+        return Response(status_code=403)
+    c = conn()
+    try:
+        announce.mark_seen(c, aid, user(request))
+    finally:
+        c.close()
+    return Response(status_code=204)
 
 
 @app.get("/healthz")

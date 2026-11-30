@@ -1,0 +1,53 @@
+{# One-time animated announcement (e.g. a new branch). Shown once per user; any way of closing it marks it seen. #}
+{% set one = announce['items']|length == 1 %}
+{% set first = announce['items'][0] if announce['items'] else {} %}
+<div class="ann" id="ann" role="dialog" aria-modal="true" aria-labelledby="ann-title" data-id="{{ announce.id }}">
+  <div class="ann-card">
+    <div class="ann-stage" aria-hidden="true">
+      <div class="ann-glow"></div>
+      <div class="ann-rings"><span></span><span></span><span></span></div>
+      <svg class="ann-pin" viewBox="0 0 64 80" width="64" height="80">
+        <defs><linearGradient id="annpin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7145"/><stop offset="1" stop-color="#fc3b00"/></linearGradient></defs>
+        <path d="M32 2C16.5 2 4 14.3 4 29.5 4 50 32 78 32 78s28-28 28-48.5C60 14.3 47.5 2 32 2z" fill="url(#annpin)"/>
+        <path d="M20 40V27l12-8 12 8v13H36v-8h-8v8z" fill="#fff"/>
+      </svg>
+      <div class="ann-confetti">{% for i in range(18) %}<i style="--i:{{ i }}"></i>{% endfor %}</div>
+    </div>
+    <div class="ann-body">
+      <div class="ann-kicker">{{ 'New branch' if one else 'New branches' }}</div>
+      <h2 id="ann-title">{% if one %}{{ first.branch or first.nickname }}{% else %}{{ announce.title }}{% endif %}</h2>
+      {% if one %}
+        <p class="ann-sub">{{ first.bank }} · account …{{ first.last4 }} · {{ 'Collection account' if first.kind == 'collection' else 'Main account' }}</p>
+      {% else %}
+        <div class="ann-list">{% for a in announce['items'] %}<span>{{ a.branch or a.nickname }} <em>…{{ a.last4 }}</em></span>{% endfor %}</div>
+      {% endif %}
+      <p class="ann-text">{{ announce.body }}</p>
+      <div class="ann-actions">
+        {% if can('reconcile') %}<a class="btn" href="{{ base }}/reconcile" data-ann-close>Reconcile now</a>{% endif %}
+        <button class="btn primary" type="button" data-ann-close autofocus>Got it</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('ann');
+  if (!box) return;
+  var done = false;
+  function seen() {
+    if (done) return; done = true;
+    var f = new FormData(); f.append('csrf_token', '{{ csrf }}');
+    try { navigator.sendBeacon ? navigator.sendBeacon('{{ base }}/announcements/{{ announce.id }}/seen', f)
+                               : fetch('{{ base }}/announcements/{{ announce.id }}/seen', {method: 'POST', body: f, credentials: 'same-origin'}); } catch (e) {}
+  }
+  function close(ev) {
+    seen();
+    if (ev && ev.currentTarget && ev.currentTarget.tagName === 'A') return;   // let the link navigate
+    box.classList.add('out');
+    setTimeout(function () { box.remove(); }, 260);
+  }
+  box.querySelectorAll('[data-ann-close]').forEach(function (b) { b.addEventListener('click', close); });
+  box.addEventListener('click', function (e) { if (e.target === box) close(e); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.contains(box)) close(e); });
+})();
+</script>
