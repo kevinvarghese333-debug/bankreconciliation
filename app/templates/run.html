@@ -54,7 +54,7 @@
     <div class="value">₹{{ brs.difference | inr }}</div>
     <div class="sub">{{ 'Reconciled' if brs.clean else ('Unexplained ₹' ~ (brs.opening_diff | inr) ~ ' carried' if brs.tallies else 'Does not tally') }}</div>
   </div>
-  <div class="card"><div class="label">Bank closing</div><div class="value">₹{{ run.bank_close | inr }}</div><div class="sub">Opening ₹{{ run.bank_open | inr }}</div></div>
+  <div class="card"><div class="label">Bank closing</div><div class="value">₹{{ run.bank_close | inr }}</div><div class="sub">Opening ₹{{ run.bank_open | inr }}{% if nextday %} · statement shows ₹{{ stmt_close | inr }} incl. {{ nextday|length }} line(s) of {{ nextday[0].day | dmy }}{% endif %}</div></div>
   <div class="card"><div class="label">Book closing</div><div class="value">₹{{ run.book_close | inr }}</div><div class="sub">Opening ₹{{ run.book_open | inr }}</div></div>
   <div class="card {{ 'bad' if s.bank_out.matched < s.bank_out.count or s.book_out.matched < s.book_out.count }}">
     <div class="label">Payments matched</div>
@@ -80,9 +80,18 @@
       <tr><td>Less: Debits in bank statement, not entered in book</td><td class="cnt">{{ brs.counts.d }} item(s)</td><td class="amt">{% if brs.less_bank_debits_not_in_book %}({{ brs.less_bank_debits_not_in_book | inr }}){% else %}—{% endif %}</td></tr>
       {% if brs.opening_diff %}<tr><td>Add/(Less): Opening difference, not itemised</td><td class="cnt"></td><td class="amt">{{ brs.opening_diff | inr }}</td></tr>{% endif %}
       <tr class="total"><td>Balance as per bank statement (computed)</td><td class="cnt"></td><td class="amt">{{ brs.computed_bank_balance | inr }}</td></tr>
-      <tr><td>Balance as per bank statement (actual)</td><td class="cnt"></td><td class="amt">{{ brs.bank_closing | inr }}</td></tr>
+      <tr><td>Balance as per bank statement as at {{ run.period_to | dmy }} (actual)</td><td class="cnt"></td><td class="amt">{{ brs.bank_closing | inr }}</td></tr>
       <tr class="final"><td>Difference</td><td class="cnt"></td><td class="amt">{{ brs.difference | inr }}</td></tr>
     </table>
+    {% if nextday %}
+    <div class="nextday">
+      <div><strong>Why the statement shows a different closing.</strong> The downloaded statement closes at <strong>₹{{ stmt_close | inr }}</strong>, but its last {{ nextday|length }} line(s) are dated {{ nextday[0].day | dmy }}{% if nextday[-1].day != nextday[0].day %}–{{ nextday[-1].day | dmy }}{% endif %} (credited after the day closed). They are counted on that day, so this day closes at ₹{{ brs.bank_closing | inr }}.</div>
+      <table class="mini">
+        {% for r in nextday %}<tr><td class="nowrap">{{ r.day | dmy }}</td><td>{{ (r.narration or '')[:60] }}</td><td class="amt">{% if r.withdrawal %}({{ r.withdrawal | inr }}){% else %}{{ r.deposit | inr }}{% endif %}</td></tr>{% endfor %}
+        <tr class="total"><td></td><td>Statement closing as downloaded − these lines = closing as at {{ run.period_to | dmy }}</td><td class="amt">{{ stmt_close | inr }} − {{ (stmt_close - brs.bank_closing) | inr }} = {{ brs.bank_closing | inr }}</td></tr>
+      </table>
+    </div>
+    {% endif %}
     {% if brs.tallies and brs.opening_diff %}
       <div class="verdict bad">⚠ Balances only because of an unexplained difference of ₹{{ brs.opening_diff | inr }} carried from an earlier acknowledgement. Not a clean reconciliation.</div>
     {% elif brs.tallies %}

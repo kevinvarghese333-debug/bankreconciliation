@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 from . import db
 from .matcher import Matcher, build_flags, compute_brs, find_subset, TOL, BIG_CREDIT, named_in_narration
-from .parsers import parse_bank_book, parse_bank_books, parse_bank_statement, file_hash, files_hash, inr, check
+from .parsers import _dates_in, parse_bank_book, parse_bank_books, parse_bank_statement, file_hash, files_hash, inr, check
 
 WINDOW_DAYS = 7
 AGED_DAYS = 3
@@ -429,9 +429,17 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
         checks.append(dict(check("ok", "BOOK_BLANK_BALANCE",
                                  f"Bank book has no entries: book balance taken as the previous closing "
                                  f"₹{inr(prev['book_close'])}."), source="Cross-check"))
-    if book["period_from"] is None:          # no entries and no date printed in the book: take the statement's day
-        days = sorted({r["date"] for r in bank["rows"]}) or (bank.get("dates_printed") or [])
+    if book["period_from"] is None:          # no entries and no date printed in the book: find the day elsewhere
         prev_ = latest_run(conn, account_id)
+        after = date.fromisoformat(prev_["period_to"]) if prev_ else date.min
+        names = [n for n in (book_name or "").split(" + ") + [bank_name or ""] if n]
+        from_names = [d for n in names for d in _dates_in(n) if d > after]     # "Sreenarayanapuram 22-11-2026.xlsx"
+        printed = [d for d in (bank.get("dates_printed") or []) if d > after]
+        days = sorted({r["date"] for r in bank["rows"]}) or sorted(set(from_names))[:1] or printed
+        if from_names and not bank["rows"]:
+            checks.append(dict(check("ok", "DATE_FROM_NAME",
+                                     f"Neither file has entries or a printed date: the day {days[0]:%d-%m-%Y} is taken "
+                                     "from the file name."), source="Cross-check"))
         if not days and prev_:
             # nothing shows the date: it is the next working day after the last one reconciled
             x = date.fromisoformat(prev_["period_to"]) + timedelta(days=1)

@@ -1136,7 +1136,11 @@ def run_view(request: Request, run_id: int):
         c.close()
     for f in flags:
         f["keyset"] = ",".join(f["keys"])
-    return render(request, "run.html", run=run, account=acc,
+    nextday = json.loads(run["deferred_json"] or "[]") if "deferred_json" in run.keys() else []
+    for r_ in nextday:
+        r_["day"] = date.fromisoformat(str(r_["date"])[:10])
+    stmt_close = round(run["bank_close"] + sum((r_.get("deposit") or 0) - (r_.get("withdrawal") or 0) for r_ in nextday), 2)
+    return render(request, "run.html", run=run, account=acc, nextday=nextday, stmt_close=stmt_close,
                   checks=json.loads(run["checks_json"] or "[]"), flags=flags,
                   brs=json.loads(run["brs_json"] or "{}"), s=json.loads(run["summary_json"] or "{}"),
                   groups=_group_matches(items, matches), open_items=open_,

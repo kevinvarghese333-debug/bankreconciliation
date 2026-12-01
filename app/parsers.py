@@ -266,15 +266,20 @@ def _blank_statement(df, acc_no: str = "", brought_forward=None) -> dict | None:
         m = re.search(r"(?:a/?c|account)\s*(?:no\.?|number)?\s*[:\-]?\s*([0-9Xx*]{6,})", text, re.I)
         acc_no = m.group(1) if m else ""
     bal = brought_forward
-    printed = []
-    for d_, m_, y_ in re.findall(r"\b(\d{1,2})[-/.](\d{1,2}|[A-Za-z]{3})[-/.](\d{4})\b", text):
-        try:
-            mm = int(m_) if m_.isdigit() else datetime.strptime(m_[:3].title(), "%b").month
-            printed.append(date(int(y_), mm, int(d_)))
-        except ValueError:
-            pass
+    # Dates in the header: the statement period is what we want. Leave out the download time stamp
+    # ("DATE:28-11-2026 09:52:15") and dates about the account (opened on, customer since, date of birth).
+    period, other = [], []
+    cells = [str(c) for row in df.itertuples(index=False) for c in row if not pd.isna(c)] if df is not None else []
+    for cell in cells:
+        ds = _dates_in(cell)
+        if not ds:
+            continue
+        if re.search(r"\d{1,2}:\d{2}(:\d{2})?|open|since|birth|dob|print|generat|run\s*date|issue", cell, re.I):
+            continue
+        (period if re.search(r"period|from|\bto\b|statement|for\s+the", cell, re.I) else other).extend(ds)
+    printed = sorted(set(period or other))
     return {
-        "ok": True, "blank": True, "rows": [], "account_no": acc_no, "dates_printed": sorted(set(printed)),
+        "ok": True, "blank": True, "rows": [], "account_no": acc_no, "dates_printed": printed,
         "opening": bal, "closing": bal, "total_withdrawals": 0.0, "total_deposits": 0.0,
         "period_from": None, "period_to": None,
         "checks": [check("ok", "BANK_BLANK",

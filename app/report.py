@@ -176,8 +176,13 @@ def build_report(conn, run_id: int) -> tuple[bytes, str]:
                  '"✔ Reconciled — difference is nil"))')
     ws["A17"].font = Font(name=FONT, size=11, bold=True, color="1B7F3B" if brs.get("clean") else "B00020")
     ws["A19"], ws["A19"].font = "Source figures", FB
-    src = [("Bank statement opening", run["bank_open"]), ("Bank statement closing", run["bank_close"]),
+    src = [("Bank statement opening", run["bank_open"]), ("Bank statement closing (as at this day)", run["bank_close"]),
            ("Bank book opening", run["book_open"]), ("Bank book closing", run["book_close"])]
+    nextday = json.loads(run["deferred_json"] or "[]") if "deferred_json" in run.keys() else []
+    if nextday:
+        net = round(sum((r.get("deposit") or 0) - (r.get("withdrawal") or 0) for r in nextday), 2)
+        src.append((f"Statement closing as downloaded (incl. {len(nextday)} line(s) dated "
+                    f"{str(nextday[0]['date'])[:10]}, counted on that day)", round(run["bank_close"] + net, 2)))
     for i, (k, v) in enumerate(src, 20):
         ws.cell(row=i, column=1, value=k).font = F
         c = ws.cell(row=i, column=3, value=v)

@@ -1340,3 +1340,46 @@ def test_new_branch_announced_once_to_each_user(conn):
     assert "Kuzhuppilly" in op.get("/").text                          # every user sees it once
     conn.execute("UPDATE users SET created_at='2099-01-01 00:00:00' WHERE username='staff1'")
     assert 'id="ann"' not in op.get("/").text                         # not old news for someone newer
+
+
+def test_blank_day_takes_date_from_file_name_not_account_dates(conn, tmp_path):
+    """01-12-2026 report: a blank statement whose header shows an account-opening date and the download time
+    was read as covering 20-10-2023 to 25-11-2026, and the upload stopped."""
+    import openpyxl
+    d1 = date(2026, 11, 21)
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 6240, [_upi("633000000001", "ASHA", 300)],
+                      [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=300)])
+    b = tmp_path / "AccountStatement_XXXXXXXXXXXX1113.xlsx"
+    wb = openpyxl.Workbook(); ws = wb.active
+    for row in (["THE SOUTH INDIAN BANK LTD"], ["IFSC :SIBL0000058"], ["FREEMEN INVESTMENTS", "DATE:25-11-2026 09:52:15"],
+                ["A/C No:0058073000001113"], ["A/C Open Date: 20-10-2023"]):
+        ws.append(row)
+    wb.save(b)
+    k = tmp_path / "Sreenarayanapuram 22-11-2026.xlsx"
+    write_book(k, date(2026, 11, 22), kc, [])                    # balances printed, no entries, no title date
+    rid = run(conn, 1, b, k, confirmed=True)
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+    assert row["period_from"] == row["period_to"] == "2026-11-22"
+    assert brs(conn, rid)["clean"]
+
+
+def test_next_day_lines_explained_on_the_brs(conn, tmp_path):
+    """Aloor 27-11: the statement ends with three lines dated the 28th. The day closes before them, and the page
+    says why the downloaded statement's closing is higher."""
+    admin = _client_setup()
+    d = date(2026, 11, 27)
+    b, k = tmp_path / "b.xlsx", tmp_path / "k.xlsx"
+    write_statement(b, d, 6000, [_upi("633000000001", "ASHA", 700), (_upi("633100000002", "BINU", 740)[0], 0, 740, date(2026, 11, 28)),
+                                 (_upi("633100000003", "CHITRA", 710)[0], 0, 710, date(2026, 11, 28))])
+    write_book(k, d, 6000, [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=700)])
+    rid = run(conn, 1, b, k, confirmed=True)
+    row = conn.execute("SELECT bank_close FROM runs WHERE id=?", (rid,)).fetchone()
+    assert row["bank_close"] == 6700 and brs(conn, rid)["clean"]
+    page = admin.get(f"/runs/{rid}").text
+    assert "statement shows ₹8,150.00" in page and "Why the statement shows a different closing" in page
+    assert "BINU" in page and "as at 27-11-2026 (actual)" in page
+    x = admin.get(f"/runs/{rid}/excel")
+    assert x.status_code == 200
+    import io, openpyxl
+    ws = openpyxl.load_workbook(io.BytesIO(x.content))["BRS"]
+    assert any("as downloaded" in str(c.value or "") for row in ws.iter_rows() for c in row)

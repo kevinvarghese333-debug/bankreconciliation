@@ -341,3 +341,10 @@ details summary { cursor: pointer; font-weight: 500; }
   .ann, .ann-card, .ann-pin, .ann-body, .ann-glow, .ann-rings span, .ann-confetti i { animation: none !important; }
   .ann-confetti { display: none; }
 }
+
+/* next-day lines on the BRS */
+.nextday { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--brand-tint); border: 1px solid var(--brand-line); font-size: 14px; }
+.nextday table.mini { width: 100%; margin-top: 8px; font-size: 13px; }
+.nextday table.mini td { padding: 3px 6px; border: none; }
+.nextday table.mini tr.total td { border-top: 1px solid var(--brand-line); font-weight: 500; }
+.nextday .amt { text-align: right; white-space: nowrap; font-family: var(--font-brand); }
