@@ -435,7 +435,14 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
         names = [n for n in (book_name or "").split(" + ") + [bank_name or ""] if n]
         from_names = [d for n in names for d in _dates_in(n) if d > after]     # "Sreenarayanapuram 22-11-2026.xlsx"
         printed = [d for d in (bank.get("dates_printed") or []) if d > after]
-        days = sorted({r["date"] for r in bank["rows"]}) or sorted(set(from_names))[:1] or printed
+        pp = bank.get("period_printed")
+        days = ([pp[0], pp[1]] if pp and pp[0] > after else None) \
+            or sorted({r["date"] for r in bank["rows"]}) or sorted(set(from_names))[:1] or printed
+        if pp and days == [pp[0], pp[1]]:
+            checks.append(dict(check("ok", "DATE_FROM_STATEMENT",
+                                     f"The bank book has no entries: the day is taken from the period printed on the "
+                                     f"statement ({pp[0]:%d-%m-%Y}" + (f" to {pp[1]:%d-%m-%Y}" if pp[1] != pp[0] else "")
+                                     + ")."), source="Cross-check"))
         if from_names and not bank["rows"]:
             checks.append(dict(check("ok", "DATE_FROM_NAME",
                                      f"Neither file has entries or a printed date: the day {days[0]:%d-%m-%Y} is taken "
@@ -505,6 +512,12 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
         add("error", "ACCOUNT_MISMATCH",
             f"Statement shows account {bank['account_no']}, but you selected …{acc['acc_no'][-4:]}.")
     p_from, p_to = book["period_from"], book["period_to"]
+    pp = bank.get("period_printed")
+    if pp and (pp[1] < p_from or pp[0] > p_to):
+        add("error", "STATEMENT_PERIOD",
+            f"The bank statement is printed for {pp[0]:%d-%m-%Y}" + (f" to {pp[1]:%d-%m-%Y}" if pp[1] != pp[0] else "")
+            + f", but the bank book is for {p_from:%d-%m-%Y}" + (f" to {p_to:%d-%m-%Y}" if p_to != p_from else "")
+            + ". Download the statement for the same date as the bank book.")
     # SIB (and ICICI) often add a line just after midnight, dated the next day, to the end of a day's
     # statement. It belongs to the next day: leave it out and close the day on the balance before it.
     deferred = [r for r in bank["rows"] if r["date"] > p_to]

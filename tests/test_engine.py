@@ -1412,3 +1412,45 @@ def test_skipped_sunday_with_unchanged_balances_goes_through(conn, tmp_path):
     with pytest.raises(engine.Blocked) as e:
         engine.reconcile(conn, 1, str(b), "b4", str(k), "k4", "t", confirmed=True)
     assert "DATE_GAP" in {c["code"] for c in e.value.ackable} | {c["code"] for c in e.value.checks}
+
+
+def _with_period(path, d_from, d_to):
+    """Put SIB's printed period line above the table, as the real download has it."""
+    import openpyxl
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    ws.insert_rows(1, 3)
+    ws["A1"] = "A/C No:0058073000001113"
+    ws["E1"] = f"DATE:02-12-2026 15:28:53"
+    ws["A2"] = "Account Open Date:13-09-2022"
+    ws["A3"] = f"STATEMENT OF ACCOUNT FOR THE PERIOD {d_from:%d-%m-%Y} TO {d_to:%d-%m-%Y}"
+    wb.save(path)
+
+
+def test_sunday_statement_with_monday_line_is_its_own_day(conn, tmp_path):
+    """16-12-2026 report (Varapuzha): the 22-11 (Sunday) statement holds one UPI dated 23-11. It was read as the
+    23rd and saved with the 23rd's bank book, so the real 23-11 statement was then refused as already done."""
+    sat, sun, mon = date(2026, 11, 21), date(2026, 11, 22), date(2026, 11, 23)
+    r1, bc, kc = _day(conn, tmp_path, 1, sat, 8452.54, [_upi("633000000000", "BINU", 600)],
+                      [dict(vno=1, name="BINU", loan_ac="2", instr="0000", receipt=600)], confirmed=True)
+    s22 = tmp_path / "AccountStatement_XXXXXXXXXXXX1113_1.xlsx"
+    write_statement(s22, sun, bc, [(_upi("632700000001", "ASHA", 600)[0], 0, 600, mon)])
+    _with_period(s22, sun, sun)
+    k23 = tmp_path / "Varapuzha 23-11-2026.xlsx"
+    write_book(k23, mon, kc, [dict(vno=2, name="ASHA", loan_ac="1", instr="0001", receipt=600),
+                              dict(vno=3, name="CHITRA", loan_ac="3", instr="0002", receipt=900)])
+    with pytest.raises(engine.Blocked) as e:                       # the mistake: Sunday's statement, Monday's book
+        engine.reconcile(conn, 1, str(s22), s22.name, str(k23), k23.name, "t", confirmed=True)
+    assert "STATEMENT_PERIOD" in {c["code"] for c in e.value.checks}
+    k22 = tmp_path / "Varapuzha 22-11-2026.xlsx"                  # the right way: Sunday with its (blank) book
+    _blank_book_file(k22)
+    r2 = run(conn, 1, s22, k22, confirmed=True)
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (r2,)).fetchone()
+    assert row["period_from"] == row["period_to"] == "2026-11-22" and row["bank_close"] == bc and brs(conn, r2)["clean"]
+    s23 = tmp_path / "AccountStatement_XXXXXXXXXXXX1113.xlsx"     # Monday's statement starts after the ₹600
+    write_statement(s23, mon, bc + 600, [_upi("632800000002", "CHITRA", 900)])
+    _with_period(s23, mon, mon)
+    r3 = run(conn, 1, s23, k23, confirmed=True)
+    assert brs(conn, r3)["clean"]
+    assert "BANK_NEXT_DAY_IN" in {c["code"] for c in json.loads(
+        conn.execute("SELECT checks_json FROM runs WHERE id=?", (r3,)).fetchone()[0])}

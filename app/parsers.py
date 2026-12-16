@@ -500,6 +500,7 @@ def parse_bank_statement(path: str | Path) -> dict:
         "rows": rows,
         "checks": checks,
         "account_no": acc_no,
+        "period_printed": _printed_period(df.iloc[:hdr]),
         "opening": opening,
         "closing": closing,
         "total_withdrawals": tot_wd,
@@ -519,6 +520,23 @@ SUMMARY_WORDS = {"opening", "total", "closing"}
 
 
 INSTR_DATE_RE = re.compile(r"Dt\.?\s*:?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{2,4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})")
+
+
+def _printed_period(df) -> tuple | None:
+    """The statement period printed above the table ("STATEMENT OF ACCOUNT FOR THE PERIOD 22-11-2026 TO
+    22-11-2026"), or None. Only a cell that says "period" (or "from … to") with two dates counts, so the download
+    time stamp and the account-opening date are never taken for it."""
+    for row in df.itertuples(index=False):
+        for c in row:
+            t = "" if pd.isna(c) else str(c)
+            if not re.search(r"period|from\b.*\bto\b", t, re.I) or re.search(r"\d{1,2}:\d{2}", t):
+                continue
+            ds = re.findall(r"\b\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3})[-/. ]\d{4}\b", t)
+            if len(ds) == 2:
+                a, b = _dates_in(ds[0]), _dates_in(ds[1])
+                if a and b and a[0] <= b[0]:
+                    return a[0], b[0]
+    return None
 
 
 def _dates_in(text: str) -> list[date]:
