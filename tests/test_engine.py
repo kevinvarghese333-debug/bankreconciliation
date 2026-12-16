@@ -1383,3 +1383,32 @@ def test_next_day_lines_explained_on_the_brs(conn, tmp_path):
     import io, openpyxl
     ws = openpyxl.load_workbook(io.BytesIO(x.content))["BRS"]
     assert any("as downloaded" in str(c.value or "") for row in ws.iter_rows() for c in row)
+
+
+def test_skipped_sunday_with_unchanged_balances_goes_through(conn, tmp_path):
+    """15-12-2026 report (Varapuzha): Saturday 21-11 reconciled, Sunday 22-11 had no entries and was not uploaded,
+    Monday 23-11 stopped for a Manager although both openings equal the previous closings."""
+    sat, mon, wed, fri = date(2026, 11, 21), date(2026, 11, 23), date(2026, 11, 25), date(2026, 11, 27)
+    r1, bc, kc = _day(conn, tmp_path, 1, sat, 8452.54, [_upi("633000000000", "BINU", 600)],
+                      [dict(vno=1, name="BINU", loan_ac="2", instr="0000", receipt=600)], confirmed=True)
+    r2, bc, kc = _day(conn, tmp_path, 2, mon, bc, [_upi("633000000001", "ASHA", 600)],
+                      [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=600)], book_op=kc, confirmed=True)
+    chk = {c["code"]: c for c in json.loads(conn.execute("SELECT checks_json FROM runs WHERE id=?", (r2,)).fetchone()[0])}
+    assert chk["DATE_GAP"]["level"] == "ok" and "22-11-2026 (Sunday)" in chk["DATE_GAP"]["message"]
+    assert brs(conn, r2)["clean"]
+    # a skipped working day (Tuesday 24-11) with nothing moving: an Operator may confirm
+    b, k = tmp_path / "b3.xlsx", tmp_path / "k3.xlsx"
+    write_statement(b, wed, bc, [_upi("633000000003", "CHITRA", 100)])
+    write_book(k, wed, kc, [dict(vno=3, name="CHITRA", loan_ac="3", instr="0003", receipt=100)])
+    with pytest.raises(engine.Blocked) as e:
+        engine.reconcile(conn, 1, str(b), "b3", str(k), "k3", "t", confirmed=True)
+    assert {c["code"] for c in e.value.ackable} == {"DATE_GAP_QUIET"} and {"DATE_GAP_QUIET"} <= engine.OPERATOR_ACK
+    engine.reconcile(conn, 1, str(b), "b3", str(k), "k3", "t", confirmed=True, acknowledged=True, ack_reason="Branch closed on 24-11, no entries")
+    bc, kc = bc + 100, kc + 100
+    # a gap where the balance moved still needs a Manager
+    b, k = tmp_path / "b4.xlsx", tmp_path / "k4.xlsx"
+    write_statement(b, fri, bc + 600, [_upi("633000000004", "DEV", 100)])
+    write_book(k, fri, kc + 100, [dict(vno=4, name="DEV", loan_ac="4", instr="0004", receipt=100)])
+    with pytest.raises(engine.Blocked) as e:
+        engine.reconcile(conn, 1, str(b), "b4", str(k), "k4", "t", confirmed=True)
+    assert "DATE_GAP" in {c["code"] for c in e.value.ackable} | {c["code"] for c in e.value.checks}

@@ -112,7 +112,7 @@ def cumulative_opening_diff(conn, account_id: int, upto_run: int | None = None) 
 
 
 LATE_METHOD = "Booked late in the ERP with the earlier date"
-OPERATOR_ACK = {"FIRST_RUN"}   # warnings an Operator may confirm alone (Managers and Admins are alerted)
+OPERATOR_ACK = {"FIRST_RUN", "DATE_GAP_QUIET"}   # warnings an Operator may confirm alone (Managers and Admins are alerted)
 TIMING_CODES = ("TIMING_BANK_DEBIT", "TIMING_BANK_CREDIT", "TIMING_BOOK_PAYMENT", "TIMING_BOOK_RECEIPT")
 ESCALATED_CODES = ("BANK_DEBIT_NOT_IN_BOOK", "BANK_CREDIT_NOT_IN_BOOK", "BOOK_PAYMENT_NOT_IN_BANK",
                    "BOOK_RECEIPT_NOT_IN_BANK")
@@ -580,11 +580,7 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
             if existing:
                 cross[-1]["run_id"] = existing["id"]
             raise Blocked(checks + cross, [])
-        if p_from > last_to + timedelta(days=1):
-            add("warning", "DATE_GAP",
-                f"Previous reconciliation ended {last_to:%d-%m-%Y}; this one starts {p_from:%d-%m-%Y}. "
-                "Days in between are not covered (fine for Sundays/holidays only if there were no transactions).",
-                can_ack=True)
+        gap_days = [last_to + timedelta(days=i) for i in range(1, (p_from - last_to).days)]
         prev_def = json.loads(last["deferred_json"] or "[]") if "deferred_json" in last.keys() else []
         for r in prev_def:
             r["date"] = date.fromisoformat(r["date"])
@@ -613,6 +609,27 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
                 else:
                     add("ok", "BANK_NEXT_DAY_IN",
                         f"{len(prev_def)} late-night line(s) left out of the previous day appear in today's statement.")
+        if gap_days:
+            # Skipped day(s). If both balances carry over unchanged nothing happened in between: on Sundays and
+            # holidays that is expected (no Manager needed); a skipped working day an Operator may confirm.
+            quiet = (abs(last["bank_close"] - bank["opening"]) <= TOL and abs(last["book_close"] - book["opening"]) <= TOL)
+            listed = listed_holidays(conn)
+            off = all(d.weekday() == 6 or d in listed for d in gap_days)
+            names = ", ".join(f"{d:%d-%m-%Y} ({'Sunday' if d.weekday() == 6 else 'holiday' if d in listed else d.strftime('%A')})"
+                              for d in gap_days[:7]) + (" …" if len(gap_days) > 7 else "")
+            head = f"Previous reconciliation ended {last_to:%d-%m-%Y}; this one starts {p_from:%d-%m-%Y}. Skipped: {names}."
+            if quiet and off:
+                add("ok", "DATE_GAP", head + " Bank and book balances carry over unchanged, so nothing happened on "
+                                             "those day(s).")
+            elif quiet:
+                add("warning", "DATE_GAP_QUIET",
+                    head + " Bank and book balances carry over unchanged (no transactions on those day(s)). Confirm "
+                           "and continue; next time upload the blank statement and bank book for such a day.",
+                    can_ack=True)
+            else:
+                add("warning", "DATE_GAP",
+                    head + " Days in between are not covered and the balances moved: reconcile the missing day(s) "
+                           "first, or a Manager confirms why they are skipped.", can_ack=True)
         if abs(last["bank_close"] - bank["opening"]) > TOL:
             add("error", "BANK_CONTINUITY",
                 f"Bank opening ₹{inr(bank['opening'])} ≠ previous bank closing ₹{inr(last['bank_close'])} "
