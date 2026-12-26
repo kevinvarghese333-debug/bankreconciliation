@@ -1479,3 +1479,21 @@ def test_backdated_finder_refuses_old_file_and_takes_export_up_to_today(conn, tm
     rid = engine.reconcile(conn, 1, str(b2), "b2", str(k2), "k2", "t", backdated_path=str(fresh),
                            backdated_name="fresh.xlsx", confirmed=True)
     assert "BOOK_BACKDATED_POSTED" in codes(conn, rid) and brs(conn, rid)["clean"]
+
+
+def test_failed_payment_booked_on_17th_cleared_by_retry_on_19th(conn, tmp_path):
+    """26-12-2026 (Ashtamichira): a customer's UPI on 17-12 was not credited by the bank; the branch booked the
+    receipt on 17-12; the customer paid again on 19-12 and the bank credited that. The 17th shows the receipt as
+    not yet credited, and the 19th clears it against the bank's credit."""
+    d17, d18, d19 = date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 19)
+    r17, bc, kc = _day(conn, tmp_path, 17, d17, 5000, [_upi("635100000001", "ASHA", 300)],
+                       [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=300),
+                        dict(vno=2, name="DIVYA", loan_ac="4", instr="0009", receipt=1250)], confirmed=True)
+    b17 = brs(conn, r17)
+    assert any(i["amount"] == 1250 for i in engine.open_items_as_of(conn, 1, r17))
+    r18, bc, kc = _day(conn, tmp_path, 18, d18, bc, [_upi("635200000002", "BINU", 200)],
+                       [dict(vno=3, name="BINU", loan_ac="2", instr="0002", receipt=200)], book_op=kc, confirmed=True)
+    r19, bc, kc = _day(conn, tmp_path, 19, d19, bc, [_upi("635300000003", "CHITRA", 400), _upi("635300000099", "DIVYA", 1250)],
+                       [dict(vno=4, name="CHITRA", loan_ac="3", instr="0003", receipt=400)], book_op=kc, confirmed=True)
+    assert not engine.open_items_as_of(conn, 1, r19)
+    assert b17["less_book_receipts_not_credited"] == 1250 and b17["tallies"]

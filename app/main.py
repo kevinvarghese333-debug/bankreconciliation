@@ -123,6 +123,34 @@ try:
         db.set_setting(_c, "seed_kuzhuppilly_1441", db.now())
 except Exception as _e:
     print("kuzhuppilly seed skipped:", _e)
+# One-time (26-12-2026): Ashtamichira SIB …1203 cleared from 17-12-2026, as Kev asked. A customer's UPI on 17-12 was
+# not credited by the bank; the branch booked it dated 17-12 after that day was reconciled, and the customer paid
+# again on 19-12. The operator uploads 17-12 onwards again with a fresh bank book: the 17th then shows the receipt
+# as not yet credited, and the 19th clears it. The removed runs are kept in revoked_runs.
+try:
+    if not db.get_setting(_c, "revoke_1203_2026_12_17"):
+        _a = _c.execute("SELECT id, nickname FROM accounts WHERE acc_no LIKE '%1203'").fetchone()
+        _msg = "no runs from 17-12-2026"
+        if _a and engine.runs_to_revoke(_c, [_a["id"]], date(2026, 12, 17)):
+            _gone = engine.revoke_from(_c, [_a["id"]], date(2026, 12, 17),
+                                       "Cleared at Kev's request: 17-12 receipt booked back-dated after the bank did not "
+                                       "credit the customer's payment; customer paid again on 19-12. Re-upload from 17-12.",
+                                       "system")
+            _days = sorted({r["period_to"] for r in _gone})
+            _c.execute("INSERT INTO alerts (created_at, account_id, run_id, severity, title, body, created_by) "
+                       "VALUES (?,?,?,?,?,?,?)",
+                       (db.now(), _a["id"], None, "warning",
+                        f"{_a['nickname']}: reconciliations from 17-12-2026 cleared — please upload them again",
+                        "Cleared as Kev asked (" + ", ".join(date.fromisoformat(d).strftime("%d-%m-%Y") for d in _days)
+                        + "). Download the bank book fresh from the ERP for each day and upload 17-12, 18-12, 19-12 … in "
+                        "order with the bank statements. The 17-12 receipt the bank did not credit shows as 'receipt in "
+                        "book, not yet credited by bank' and clears on 19-12 against the customer's second payment.",
+                        "system"))
+            _msg = f"{len(_gone)} run(s) cleared: {', '.join(_days)}"
+        db.set_setting(_c, "revoke_1203_2026_12_17", f"{db.now()}: {_msg}")
+        print("ashtamichira clear:", _msg)
+except Exception as _e:
+    print("ashtamichira clear skipped:", _e)
 # One-time (20-10-2026): the ICICI collection account (NACH, dynamic UPI); its balance is swept to SIB …1113.
 try:
     if not db.get_setting(_c, "seed_icici_0993"):
