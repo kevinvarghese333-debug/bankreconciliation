@@ -151,6 +151,31 @@ try:
         print("ashtamichira clear:", _msg)
 except Exception as _e:
     print("ashtamichira clear skipped:", _e)
+# One-time (26-12-2026): Varapuzha SIB …1141 cleared from 22-11-2026, as Kev asked. The 22-11 statement (its only
+# line, dated 23-11) was saved with the 23-11 bank book as 23-11, so the real 23-11 statement could not be uploaded.
+# The operator uploads 22-11 (that statement with the 22-11 bank book) and then 23-11. Kept in revoked_runs.
+try:
+    if not db.get_setting(_c, "revoke_1141_2026_11_22"):
+        _a = _c.execute("SELECT id, nickname FROM accounts WHERE acc_no LIKE '%1141'").fetchone()
+        _msg = "no runs from 22-11-2026"
+        if _a and engine.runs_to_revoke(_c, [_a["id"]], date(2026, 11, 22)):
+            _gone = engine.revoke_from(_c, [_a["id"]], date(2026, 11, 22),
+                                       "Cleared at Kev's request: the 22-11 statement was saved with the 23-11 bank book "
+                                       "as 23-11. Re-upload 22-11 and 23-11 with their own files.", "system")
+            _days = sorted({r["period_to"] for r in _gone})
+            _c.execute("INSERT INTO alerts (created_at, account_id, run_id, severity, title, body, created_by) "
+                       "VALUES (?,?,?,?,?,?,?)",
+                       (db.now(), _a["id"], None, "warning",
+                        f"{_a['nickname']}: reconciliations from 22-11-2026 cleared — please upload them again",
+                        "Cleared as Kev asked (" + ", ".join(date.fromisoformat(d).strftime("%d-%m-%Y") for d in _days)
+                        + "). Upload 22-11 first: the statement printed for 22-11 (its only line, ₹600, is dated 23-11) "
+                        "with the 22-11 bank book. Then 23-11 with the full 23-11 statement and bank book, and onwards.",
+                        "system"))
+            _msg = f"{len(_gone)} run(s) cleared: {', '.join(_days)}"
+        db.set_setting(_c, "revoke_1141_2026_11_22", f"{db.now()}: {_msg}")
+        print("varapuzha clear:", _msg)
+except Exception as _e:
+    print("varapuzha clear skipped:", _e)
 # One-time (20-10-2026): the ICICI collection account (NACH, dynamic UPI); its balance is swept to SIB …1113.
 try:
     if not db.get_setting(_c, "seed_icici_0993"):

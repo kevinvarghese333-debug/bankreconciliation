@@ -1497,3 +1497,27 @@ def test_failed_payment_booked_on_17th_cleared_by_retry_on_19th(conn, tmp_path):
                        [dict(vno=4, name="CHITRA", loan_ac="3", instr="0003", receipt=400)], book_op=kc, confirmed=True)
     assert not engine.open_items_as_of(conn, 1, r19)
     assert b17["less_book_receipts_not_credited"] == 1250 and b17["tallies"]
+
+
+def test_sunday_book_entry_for_monday_credit(conn, tmp_path):
+    """26-12-2026 (Varapuzha voice note): the 22-11 statement has no 22nd line, only the ₹600 dated 23-11; the 22-11
+    bank book has that ₹600 entered on the 22nd. 22-11 must upload, and 23-11 clears the ₹600."""
+    sat, sun, mon = date(2026, 11, 21), date(2026, 11, 22), date(2026, 11, 23)
+    r1, bc, kc = _day(conn, tmp_path, 1, sat, 8452.54, [_upi("633000000000", "BINU", 600)],
+                      [dict(vno=1, name="BINU", loan_ac="2", instr="0000", receipt=600)], confirmed=True)
+    s22 = tmp_path / "AccountStatement_XXXXXXXXXXXX1113_1.xlsx"
+    write_statement(s22, sun, bc, [(_upi("632700000001", "PREETHA", 600)[0], 0, 600, mon)])
+    _with_period(s22, sun, sun)
+    k22 = tmp_path / "Varapuzha 22-11-2026.xlsx"
+    kc22 = write_book(k22, sun, kc, [dict(vno=2, name="PREETHA", loan_ac="1", instr="0001", receipt=600)])
+    r2 = run(conn, 1, s22, k22, confirmed=True)
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (r2,)).fetchone()
+    assert row["period_to"] == "2026-11-22" and row["bank_close"] == bc and brs(conn, r2)["tallies"]
+    assert brs(conn, r2)["less_book_receipts_not_credited"] == 600
+    s23 = tmp_path / "AccountStatement_XXXXXXXXXXXX1113.xlsx"
+    write_statement(s23, mon, bc + 600, [_upi("632800000002", "CHITRA", 900)])
+    _with_period(s23, mon, mon)
+    k23 = tmp_path / "Varapuzha 23-11-2026.xlsx"
+    write_book(k23, mon, kc22, [dict(vno=3, name="CHITRA", loan_ac="3", instr="0002", receipt=900)])
+    r3 = run(conn, 1, s23, k23, confirmed=True)
+    assert brs(conn, r3)["clean"] and not engine.open_items_as_of(conn, 1, r3)
