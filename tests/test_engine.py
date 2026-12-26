@@ -1521,3 +1521,28 @@ def test_sunday_book_entry_for_monday_credit(conn, tmp_path):
     write_book(k23, mon, kc22, [dict(vno=3, name="CHITRA", loan_ac="3", instr="0002", receipt=900)])
     r3 = run(conn, 1, s23, k23, confirmed=True)
     assert brs(conn, r3)["clean"] and not engine.open_items_as_of(conn, 1, r3)
+
+
+def test_main_account_gold_sale_contra_and_difference_shown(conn, tmp_path):
+    """26-12-2026 (1113): jewellers' RTGS credits vs one 'For loan' receipt per loan, a receipt and payment of the
+    same loan that cancel in the book, and small UPIs. Only the direct payments stay open, and the page shows
+    the bank − book difference as a figure."""
+    admin = _client_setup()
+    d = date(2026, 12, 23)
+    hub = lambda v, n, a: dict(vno=v, name=n, loan_ac=str(900 + v), receipt=a, accounts="Interbranch Hub",
+                               narration=f"For loan {900 + v}, A/c: GL20, A/c No: {900 + v}, Name: {n}")
+    b, k = tmp_path / "b.xlsx", tmp_path / "k.xlsx"
+    write_statement(b, d, 100000, [("RTGS: ALPHA JEWELLERY", 0, 250000), ("RTGS: BETA CHAINS", 0, 310000),
+                                   _upi("635700000001", "PAYER ONE", 700), _upi("635700000002", "PAYER TWO", 900)])
+    write_book(k, d, 100000, [hub(1, "ASHA", 120000), hub(2, "BINU", 200000), hub(3, "CHITRA", 130000), hub(4, "DEV", 110000),
+                              dict(vno=5, name="ELSA", loan_ac="77", receipt=454, narration="For loan 77, A/c: GL18, A/c No: 77, Name: ELSA"),
+                              dict(vno=6, name="ELSA", loan_ac="77", payment=454, narration="Disbursing loan 77, A/c: GL18, A/c No: 77, Name: ELSA"),
+                              dict(vno=7, name="FARIS", loan_ac="5", instr="9991", receipt=1000),
+                              dict(vno=8, name="GITA", loan_ac="6", instr="9992", receipt=600),
+                              dict(vno=9, name="HARI", loan_ac="8", payment=40464), dict(vno=10, name="INDU", loan_ac="9", payment=46164)])
+    rid = run(conn, 1, b, k, confirmed=True)
+    op = engine.open_items_as_of(conn, 1, rid)
+    assert sorted(i["amount"] for i in op) == [40464, 46164] and brs(conn, rid)["clean"]
+    page = admin.get(f"/runs/{rid}").text
+    assert "Bank − book difference" in page and "₹86,628.00" in page and "Payments in book, not in bank (2)" in page
+    assert admin.get(f"/runs/{rid}/excel").status_code == 200

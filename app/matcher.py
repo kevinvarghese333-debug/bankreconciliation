@@ -273,6 +273,8 @@ class Matcher:
             else:
                 # Large credits are fund transfers (own accounts, loans taken), not EMIs: one of a kind on the day.
                 self.unique_amount_pass(direction, min_amount=BIG_CREDIT, same_day_only=True)
+                self.contra_pass()
+                self.gold_sale_pass()
                 if self.pool_collections:
                     self.pooled_pass()
         return self.matches
@@ -336,6 +338,54 @@ class Matcher:
                                 f"₹{sum(b['amount'] for b in left):,.2f}) left for the next working day's book."
                                 if left else ""))
                     break
+
+    def contra_pass(self):
+        """A payment and a receipt of the same amount for the same loan on the same day, both only in the bank book:
+        an adjustment inside the ERP that never went through the bank. They cancel each other. Runs after the bank
+        lines have been paired, so a real debit or credit has already taken its voucher."""
+        for p in self.free(self.book, "out"):
+            if not p.get("loan_ac"):
+                continue
+            hit = [r for r in self.free(self.book, "in") if r.get("loan_ac") == p["loan_ac"]
+                   and r["date"] == p["date"] and same_amount(r["amount"], p["amount"])]
+            if len(hit) == 1:
+                self.add([], [p, hit[0]], "Book adjustment, no bank movement", "review",
+                         f"Payment Vchr {p.get('vno')} and receipt Vchr {hit[0].get('vno')} for loan {p['loan_ac']} "
+                         "cancel each other in the bank book")
+
+    def gold_sale_pass(self):
+        """A jeweller pays by RTGS/NEFT for many gold loans at once; the ERP books one "For loan …" receipt per loan
+        through the Interbranch Hub. Pair a credit with a run of consecutive receipts that adds up to it exactly;
+        otherwise all such credits of the day with all such receipts, when the two totals are equal."""
+        banks, books = defaultdict(list), defaultdict(list)
+        for b in self.free(self.bank, "in"):
+            if b.get("channel") in ("RTGS", "NEFT") and b["amount"] >= BIG_CREDIT and not b.get("carried"):
+                banks[b["date"]].append(b)
+        for k in self.free(self.book, "in"):
+            if not k.get("carried") and re.match(r"\s*For loan\b", k.get("narration") or "", re.I) \
+                    and "interbranch" in (k.get("accounts") or "").lower():
+                books[k["date"]].append(k)
+        method = "Gold loans closed by one transfer"
+        for d, bl in banks.items():
+            for b in bl:
+                kl = [k for k in books.get(d, []) if k["key"] not in self.used]
+                lo, tot = 0, 0.0
+                for hi, k in enumerate(kl):
+                    tot = round(tot + k["amount"], 2)
+                    while tot > b["amount"] + TOL and lo < hi:
+                        tot = round(tot - kl[lo]["amount"], 2)
+                        lo += 1
+                    if same_amount(tot, b["amount"]) and hi > lo:
+                        self.add([b], kl[lo:hi + 1], method, "review",
+                                 f"{b['name']} paid {b['amount']:,.2f} for {hi + 1 - lo} loan receipts booked one after another")
+                        break
+            left = [b for b in bl if b["key"] not in self.used]
+            kl = [k for k in books.get(d, []) if k["key"] not in self.used]
+            total = sum(b["amount"] for b in left)
+            if left and len(kl) >= 2 and same_amount(total, sum(k["amount"] for k in kl)):
+                self.add(left, kl, method + " (day total)", "review",
+                         " + ".join(f"{b['name']} {b['amount']:,.2f}" for b in left)
+                         + f" = {len(kl)} loan receipts of {d:%d-%m-%Y}, {total:,.2f}")
 
     def reference_pass(self, direction):
         """Bank UTR / cheque number found as a whole number in the ERP entry (within the date window)."""

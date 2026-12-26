@@ -1196,6 +1196,9 @@ def recheck_account(conn, account_id: int, user: str) -> dict:
         m.nach_pass()
         m.jlg_group_pass()
         m.unique_amount_pass("in", min_amount=BIG_CREDIT, same_day_only=True)
+        m.contra_pass()
+        m.gold_sale_pass()
+        m.pooled_pass()
         byk = {i["key"]: i for i in open_}
         first_run = None
         methods: dict[str, int] = defaultdict(int)

@@ -166,7 +166,7 @@ def build_report(conn, run_id: int) -> tuple[bytes, str]:
     ws["C14"] = "=C7+C8-C9+C10-C11+C12"
     ws["A15"], ws["A15"].font = "Balance as per bank statement (actual)", FB
     ws["C15"] = run["bank_close"]
-    ws["A16"], ws["A16"].font = "Difference (must be zero)", FB
+    ws["A16"], ws["A16"].font = "Unexplained difference (must be zero)", FB
     ws["C16"] = "=ROUND(C15-C14,2)"
     for a in ("C14", "C15", "C16"):
         ws[a].number_format, ws[a].font = INR, FB
@@ -175,6 +175,9 @@ def build_report(conn, run_id: int) -> tuple[bytes, str]:
                  'IF(ABS(C12)>=0.005,"⚠ Balances only with an UNEXPLAINED difference (row 12) — not a clean reconciliation",'
                  '"✔ Reconciled — difference is nil"))')
     ws["A17"].font = Font(name=FONT, size=11, bold=True, color="1B7F3B" if brs.get("clean") else "B00020")
+    ws["A18"], ws["A18"].font = "Bank balance − book balance (explained by rows 8 to 12)", FB
+    ws["C18"], ws["C18"].font = "=ROUND(C15-C7,2)", FB
+    ws["C18"].number_format = INR
     ws["A19"], ws["A19"].font = "Source figures", FB
     src = [("Bank statement opening", run["bank_open"]), ("Bank statement closing (as at this day)", run["bank_close"]),
            ("Bank book opening", run["book_open"]), ("Bank book closing", run["book_close"])]

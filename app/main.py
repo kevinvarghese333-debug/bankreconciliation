@@ -1193,7 +1193,18 @@ def run_view(request: Request, run_id: int):
     for r_ in nextday:
         r_["day"] = date.fromisoformat(str(r_["date"])[:10])
     stmt_close = round(run["bank_close"] + sum((r_.get("deposit") or 0) - (r_.get("withdrawal") or 0) for r_ in nextday), 2)
-    return render(request, "run.html", run=run, account=acc, nextday=nextday, stmt_close=stmt_close,
+    # the difference between the two balances, split into this day's lines and lines still open from earlier days
+    gap = {"today": [[0, 0.0] for _ in range(4)], "before": [[0, 0.0] for _ in range(4)]}
+    for i in open_:
+        col = (0 if i["dir"] == "out" else 1) if i["side"] == "book" else (2 if i["dir"] == "in" else 3)
+        cell = gap["today" if str(i["date"])[:10] >= run["period_from"] else "before"][col]
+        cell[0] += 1
+        cell[1] = round(cell[1] + i["amount"], 2)
+    for k_ in ("today", "before"):
+        a_, b_, c_, d_ = (x[1] for x in gap[k_])
+        gap[k_ + "_net"] = round(a_ - b_ + c_ - d_, 2)
+    gap["total"] = round(run["bank_close"] - run["book_close"], 2)
+    return render(request, "run.html", run=run, account=acc, nextday=nextday, stmt_close=stmt_close, gap=gap,
                   checks=json.loads(run["checks_json"] or "[]"), flags=flags,
                   brs=json.loads(run["brs_json"] or "{}"), s=json.loads(run["summary_json"] or "{}"),
                   groups=_group_matches(items, matches), open_items=open_,

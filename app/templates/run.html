@@ -50,9 +50,9 @@
 
 <div class="grid cards">
   <div class="card {{ 'good' if brs.clean else 'bad' }}">
-    <div class="label">BRS difference</div>
-    <div class="value">₹{{ brs.difference | inr }}</div>
-    <div class="sub">{{ 'Reconciled' if brs.clean else ('Unexplained ₹' ~ (brs.opening_diff | inr) ~ ' carried' if brs.tallies else 'Does not tally') }}</div>
+    <div class="label">Bank − book difference</div>
+    <div class="value">₹{{ gap.total | inr }}</div>
+    <div class="sub">{{ ('Fully explained by open items' if gap.total or s.open_items else 'Balances agree') if brs.clean else ('Unexplained ₹' ~ (brs.opening_diff | inr) ~ ' carried' if brs.tallies else 'Does not tally') }}</div>
   </div>
   <div class="card"><div class="label">Bank closing</div><div class="value">₹{{ run.bank_close | inr }}</div><div class="sub">Opening ₹{{ run.bank_open | inr }}{% if nextday %} · statement shows ₹{{ stmt_close | inr }} incl. {{ nextday|length }} line(s) of {{ nextday[0].day | dmy }}{% endif %}</div></div>
   <div class="card"><div class="label">Book closing</div><div class="value">₹{{ run.book_close | inr }}</div><div class="sub">Opening ₹{{ run.book_open | inr }}</div></div>
@@ -81,8 +81,22 @@
       {% if brs.opening_diff %}<tr><td>Add/(Less): Opening difference, not itemised</td><td class="cnt"></td><td class="amt">{{ brs.opening_diff | inr }}</td></tr>{% endif %}
       <tr class="total"><td>Balance as per bank statement (computed)</td><td class="cnt"></td><td class="amt">{{ brs.computed_bank_balance | inr }}</td></tr>
       <tr><td>Balance as per bank statement as at {{ run.period_to | dmy }} (actual)</td><td class="cnt"></td><td class="amt">{{ brs.bank_closing | inr }}</td></tr>
-      <tr class="final"><td>Difference</td><td class="cnt"></td><td class="amt">{{ brs.difference | inr }}</td></tr>
+      <tr class="final"><td>Unexplained difference (must be nil)</td><td class="cnt"></td><td class="amt">{{ brs.difference | inr }}</td></tr>
     </table>
+    {% if gap.total or s.open_items %}
+    <table class="brs gap" style="margin-top:18px">
+      <tr class="head"><td>Difference: bank balance − book balance</td><td class="amt"></td><td class="amt">{{ gap.total | inr }}</td></tr>
+      {% for key, title in [("today", "This day's entries"), ("before", "Still open from earlier days")] %}{% set g = gap[key] %}
+      {% if g[0][0] or g[1][0] or g[2][0] or g[3][0] %}
+      <tr class="total"><td>{{ title }}</td><td class="amt"></td><td class="amt">{{ gap[key ~ "_net"] | inr }}</td></tr>
+      {% if g[0][0] %}<tr><td style="padding-left:16px" class="muted">Payments in book, not in bank ({{ g[0][0] }})</td><td class="amt muted">{{ g[0][1] | inr }}</td><td></td></tr>{% endif %}
+      {% if g[1][0] %}<tr><td style="padding-left:16px" class="muted">Receipts in book, not in bank ({{ g[1][0] }})</td><td class="amt muted">({{ g[1][1] | inr }})</td><td></td></tr>{% endif %}
+      {% if g[2][0] %}<tr><td style="padding-left:16px" class="muted">Credits in bank, not in book ({{ g[2][0] }})</td><td class="amt muted">{{ g[2][1] | inr }}</td><td></td></tr>{% endif %}
+      {% if g[3][0] %}<tr><td style="padding-left:16px" class="muted">Debits in bank, not in book ({{ g[3][0] }})</td><td class="amt muted">({{ g[3][1] | inr }})</td><td></td></tr>{% endif %}
+      {% endif %}{% endfor %}
+      {% if brs.opening_diff %}<tr class="total"><td>Opening difference, not itemised</td><td></td><td class="amt">{{ brs.opening_diff | inr }}</td></tr>{% endif %}
+    </table>
+    {% endif %}
     {% if nextday %}
     <div class="nextday">
       <div><strong>Why the statement shows a different closing.</strong> The downloaded statement closes at <strong>₹{{ stmt_close | inr }}</strong>, but its last {{ nextday|length }} line(s) are dated {{ nextday[0].day | dmy }}{% if nextday[-1].day != nextday[0].day %}–{{ nextday[-1].day | dmy }}{% endif %} (credited after the day closed). They are counted on that day, so this day closes at ₹{{ brs.bank_closing | inr }}.</div>
