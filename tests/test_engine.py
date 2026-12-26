@@ -1454,3 +1454,28 @@ def test_sunday_statement_with_monday_line_is_its_own_day(conn, tmp_path):
     assert brs(conn, r3)["clean"]
     assert "BANK_NEXT_DAY_IN" in {c["code"] for c in json.loads(
         conn.execute("SELECT checks_json FROM runs WHERE id=?", (r3,)).fetchone()[0])}
+
+
+def test_backdated_finder_refuses_old_file_and_takes_export_up_to_today(conn, tmp_path):
+    """26-12-2026 report (Ashtamichira): NACH collections were posted in the ERP dated 18-12 after 18-12 was
+    reconciled, and 19-12 stopped. The team attached the old 18-12 bank book; a fresh export may also run to 19-12."""
+    d1, d2 = date(2026, 12, 18), date(2026, 12, 19)
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 7340, [_upi("635200000001", "ASHA", 300)],
+                      [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=300)], confirmed=True)
+    old_book = tmp_path / "k1.xlsx"
+    b2, k2 = tmp_path / "b2.xlsx", tmp_path / "k2.xlsx"
+    write_statement(b2, d2, bc, [("NACH CR TPSL 19122026", 0, 3750), _upi("635300000002", "BINU", 200)])
+    write_book(k2, d2, kc + 3750, [dict(vno=9, name="BINU", loan_ac="2", instr="0002", receipt=200)])
+    with pytest.raises(engine.Blocked) as e:
+        engine.reconcile(conn, 1, str(b2), "b2", str(k2), "k2", "t", backdated_path=str(old_book),
+                         backdated_name="ASHTAMICHIRA.xlsx", confirmed=True)
+    msg = next(c["message"] for c in e.value.checks if c["code"] == "BOOK_CONTINUITY")
+    assert "same bank book already used" in msg
+    # fresh export 18-12 to 19-12, with the NACH receipt dated 18-12
+    fresh = tmp_path / "fresh.xlsx"
+    write_book(fresh, d1, 7340, [dict(vno=1, name="ASHA", loan_ac="1", instr="0001", receipt=300),
+                                 dict(vno=5, name="NACH COLLECTION", vtype="BR", receipt=3750, narration="NACH collection"),
+                                 dict(vno=9, name="BINU", loan_ac="2", instr="0002", receipt=200, date=d2)], d_to=d2)
+    rid = engine.reconcile(conn, 1, str(b2), "b2", str(k2), "k2", "t", backdated_path=str(fresh),
+                           backdated_name="fresh.xlsx", confirmed=True)
+    assert "BOOK_BACKDATED_POSTED" in codes(conn, rid) and brs(conn, rid)["clean"]

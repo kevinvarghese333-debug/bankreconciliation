@@ -24,12 +24,13 @@
   <h2>Find the back-dated entries</h2>
   <p class="muted" style="margin-top:0">The bank book now opens at a different balance than the app closed {{ last_to | dmy }}
     with: entries were posted, changed or deleted in the ERP for days already reconciled. Download the bank book again
-    for the same ledger, <strong>from the earliest day that may have changed up to {{ last_to | dmy }}</strong>, and attach
-    it here. The app lists every voucher that differs; if they explain the whole gap, the reconciliation continues with
+    for the same ledger <strong>fresh from the ERP now</strong>, from the earliest day that may have changed (for example
+    the date of the back-dated NACH entries) up to {{ last_to | dmy }} or up to today, and attach it here. The bank book
+    used earlier for {{ last_to | dmy }} will not do: it was downloaded before the entries were posted. The app lists every voucher that differs; if they explain the whole gap, the reconciliation continues with
     them included and flagged. Nothing has been saved yet.</p>
   <div class="drop" style="max-width:520px">
     <input type="file" name="backdated_file" accept=".xls,.xlsx,.csv" multiple required>
-    <div class="t">Re-downloaded bank book ending {{ last_to | dmy }}</div>
+    <div class="t">Fresh bank book, earliest changed day to {{ last_to | dmy }} or today</div>
     <div class="f"></div>
   </div>
   <button class="btn primary" style="margin-top:12px">Find and continue</button>

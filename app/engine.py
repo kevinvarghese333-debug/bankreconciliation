@@ -334,10 +334,24 @@ def find_backdated(conn, account_id: int, last, fresh_path: str, book: dict) -> 
     f_from, f_to = fresh["period_from"], fresh["period_to"]
     last_to = date.fromisoformat(last["period_to"])
     first = conn.execute("SELECT MIN(period_from) d FROM runs WHERE account_id=?", (account_id,)).fetchone()["d"]
-    if f_to != last_to:
-        out["message"] = (f"The re-downloaded bank book must end on {last_to:%d-%m-%Y}, the last reconciled day "
-                          f"(it covers {f_from:%d-%m-%Y} to {f_to:%d-%m-%Y}).")
+    used = conn.execute("SELECT id, period_to FROM runs WHERE account_id=? AND book_hash=?",
+                        (account_id, files_hash(fresh_path))).fetchone()
+    if used:
+        out["message"] = (f"The file attached to find the back-dated entries is the same bank book already used for "
+                          f"{date.fromisoformat(used['period_to']):%d-%m-%Y} (run #{used['id']}), so it cannot show "
+                          "entries posted since. Download the bank book again from the ERP now and attach that.")
         return out
+    if f_from is None or f_to is None or f_to < last_to:
+        out["message"] = (f"The re-downloaded bank book must run up to {last_to:%d-%m-%Y}, the last reconciled day"
+                          + (f" (it covers {f_from:%d-%m-%Y} to {f_to:%d-%m-%Y})." if f_from and f_to else "."))
+        return out
+    if f_to > last_to:
+        # exported up to today: only the days already reconciled count; its balance at the end of last_to is
+        # its opening plus the entries up to that day
+        later = [r for r in fresh["rows"] if r["date"] > last_to]
+        fresh = dict(fresh, rows=[r for r in fresh["rows"] if r["date"] <= last_to],
+                     closing=round(fresh["closing"] - sum(r["receipt"] - r["payment"] for r in later), 2))
+        f_to = last_to
     if first and f_from < date.fromisoformat(first):
         f_from = date.fromisoformat(first)
     deleted_mids = {m["id"] for m in conn.execute(

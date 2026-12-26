@@ -23,12 +23,12 @@ def write_statement(path, d: date, opening: float, txns: list[tuple]):
 
 
 def write_book(path, d: date, opening: float, entries: list[dict], company="Freemen Investments Pvt. Ltd.",
-               branch="North Paravur"):
+               branch="North Paravur", d_to: date | None = None):
     """entries: dict(vno, vtype, name, loan_ac, instr, receipt, payment, narration?)"""
     wb = openpyxl.Workbook()
     ws = wb.active
     ds = d.strftime("%d-%m-%Y")
-    ws.append([f"{company}\n\nBank Book from {ds} to {ds}"])
+    ws.append([f"{company}\n\nBank Book from {ds} to {(d_to or d).strftime('%d-%m-%Y')}"])
     ws.append(["Br.ID", "Branch", "Br. Code", "Tran.Date", "Vchr.Num.", "Vchr.Type", "Accounts",
                "Instrument.Det", "Narration", "Notes", "Debit", "Credit", "Balance", "Remarks"])
     if branch != "Head Office":  # the real export lists an empty Head Office section first
@@ -46,7 +46,7 @@ def write_book(path, d: date, opening: float, entries: list[dict], company="Free
         narr = e.get("narration") or (
             f"Direct Pay, A/c: PERS, A/c No: {e.get('loan_ac','')}, Name: {e['name']}" if e.get("payment")
             else f"Received against loan, A/c: JLGL, A/c No: {e.get('loan_ac','')}, Name: {e['name']}")
-        ws.append([3, branch, None, d, e["vno"], e.get("vtype", "BP" if e.get("payment") else "BR"),
+        ws.append([3, branch, None, e.get("date", d), e["vno"], e.get("vtype", "BP" if e.get("payment") else "BR"),
                    "x", (f"{e['instr']}, Dt.:{e.get('instr_date', d):%d-%b-%Y}" if e.get("instr") else None), narr, "",
                    e.get("receipt", 0), e.get("payment", 0), bal, ""])
     ws.append([3, branch, None, d, None, None, None, None, "Total", None,
