@@ -1000,7 +1000,7 @@ def test_large_own_transfer_and_name_in_narration_pair(conn, tmp_path):
                       dict(vno=3, name="", payment=70000000, narration="PART OF THE LOAN AMOUNT PAID TO MATHEW P J")])
     got = {m[0]: m[1] for m in conn.execute("SELECT method, confidence FROM matches WHERE run_id=?", (rid,))}
     assert got.get("Own-account transfer (unique on the day)") == "strong"
-    assert got.get("Amount + name in narration (unique on the day)") == "strong"
+    assert got.get("Amount + name in narration") == "strong"
 
 
 def test_entries_booked_late_with_earlier_date_adjust_without_manager(conn, tmp_path):
@@ -1583,7 +1583,7 @@ def test_renewal_with_two_possible_answers_still_asks(conn, tmp_path):
 
 def test_techprocess_charges_grouped_and_cleared_by_one_voucher(conn, tmp_path):
     d1, d2 = date(2026, 12, 22), date(2026, 12, 23)
-    tp = lambda br, a: (f"TECHPROCESS-{br}-92563850-89692015", a, 0)
+    tp = lambda br, a: (f"TECHPROCESS-{br}-10000001-10000001", a, 0)
     r1, bc, kc = _day(conn, tmp_path, 1, d1, 100000, [tp("ALOOR", 135), tp("KALADY", 525), tp("CHERAI", 9000)],
                       [dict(vno=1, name="FARIS", loan_ac="9", receipt=1)], confirmed=True)
     b1, fl = brs(conn, r1), _flag_codes(conn, r1)
@@ -1593,3 +1593,32 @@ def test_techprocess_charges_grouped_and_cleared_by_one_voucher(conn, tmp_path):
                       [dict(vno=2, name="", payment=925, accounts="Bank charges",
                             narration="TECHPROCESS charges December, A/c: VCHR, A/c No: 0, Name: ")], book_op=kc, confirmed=True)
     assert brs(conn, r2)["d_charges_count"] == 0 and "AGENCY_CHARGES" not in _flag_codes(conn, r2)
+
+
+def test_office_expenses_salary_and_returns_on_main_account(conn, tmp_path):
+    """28-12-2026 (1113 open items): labour renewals paid through TECHPROCESS, salaries under "KYC Complied Account",
+    salary net of the person's own loan instalment, GST booked branch by branch, a returned payment paid again,
+    and NCD interest booked per certificate."""
+    d1, d2 = date(2026, 12, 1), date(2026, 12, 2)
+    exp = lambda v, a, t: dict(vno=v, name="", payment=a, narration=f"{t}, A/c: IBV")
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 500000,
+        [("TECHPROCESS-ALPHA-10000001-100000001", 135, 0), ("KYC Complied Account NAMITA EXAMPLE", 15000, 0),
+         ("KYC Complied Account BINU SPECIMEN", 23000, 0), ("NEFT TO:SIBLN00000000001:GST OCTOBER", 9000, 0),
+         ("RAP/600000000001/RAP-REV/ /CHITRA SAMPLE FI/600000000", 0, 41000), ("NEFT TO:SIBLN00000000002:CHITRA SAMPLE", 41000, 0)],
+        [exp(1, 135, "LABOUR RENEWAL"), exp(2, 15000, "SALARY PAID TO NAMITA EXAMPLE"), exp(3, 33000, "SALARY PAID TO BINU SPECIMEN"),
+         dict(vno=4, name="BINU SPECIMEN", loan_ac="77", receipt=10000),
+         exp(5, 6000, "GST RENT"), exp(6, 2500, "GST RENT"), exp(7, 500, "LEGAL FEE GST"),
+         *[dict(vno=10 + n, name="DEVI KUMARI", loan_ac=f"90{n}", payment=1100, narration=f"For 90{n}, A/c: SUBDEBT, A/c No: 90{n}, Name: DEVI KUMARI")
+           for n in range(8)]], confirmed=True)
+    assert sorted({i["amount"] for i in engine.open_items_as_of(conn, 1, r1)}) == [1100]
+    r2, bc, kc = _day(conn, tmp_path, 2, d2, bc, [("INTEREST FOR NCD  SUBORDINATE DEVI KUMARI", 8800, 0)],
+                      [dict(vno=30, name="FARIS", loan_ac="3", receipt=1)], book_op=kc, confirmed=True)
+    assert [i["amount"] for i in engine.open_items_as_of(conn, 1, r2)] == [1] and brs(conn, r2)["clean"]
+
+
+def test_loan_payments_are_never_pooled_by_day_total(conn, tmp_path):
+    """Two borrowers' payments that only agree in total with two unrelated debits stay open."""
+    r, _, _ = _day(conn, tmp_path, 1, date(2026, 12, 2), 100000,
+                   [("RAP/1/ 1 /XAVIER JOHN/", 700, 0), ("RAP/2/ 2 /YOUSUF ALI/", 300, 0)],
+                   [dict(vno=1, name="ASHA", loan_ac="1", payment=600), dict(vno=2, name="BINU", loan_ac="2", payment=400)], confirmed=True)
+    assert len(engine.open_items_as_of(conn, 1, r)) == 4

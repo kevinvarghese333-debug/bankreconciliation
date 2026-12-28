@@ -1190,17 +1190,18 @@ def recheck_account(conn, account_id: int, user: str) -> dict:
                         for n in (r["branch"], r["nickname"]) if n]
         branch_names += [b.get("branch", "") for b in book if b.get("branch")]
         m = Matcher(bank, book, window_days=WINDOW_DAYS, branches=branch_names)
-        m.sweep_pass("out")
+        m.run(("out",))
         m.sweep_pass("in")
-        m.agency_charge_pass()
-        m.renewal_pass()
         m.nach_pass()
         m.jlg_group_pass()
         m.unique_amount_pass("in", min_amount=BIG_CREDIT, same_day_only=True)
         m.contra_pass()
         m.renewal_nil_pass()
         m.gold_sale_pass()
+        m.narration_pass("in", same_day=True)
+        m.transfer_group_pass()
         m.pooled_pass()
+        m.same_count_pass("in")
         byk = {i["key"]: i for i in open_}
         first_run = None
         methods: dict[str, int] = defaultdict(int)

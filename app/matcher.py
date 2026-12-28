@@ -38,6 +38,19 @@ AGENCY_CHARGE_MAX = 5000.0   # a TECHPROCESS debit above this is not a routine c
 TITLES = re.compile(r"\b(MRS|MR|MS|SMT|SRI|SHRI|DR|MISS|KUM)\b\.?")
 
 
+BANK_LABEL = re.compile(r"^\s*(?:KYC\s+COMPLIED\s+ACCOUNT|INTEREST\s+FOR\s+NCD\s+SUBORDINATE|"
+                        r"NCD\s+SUB\s+DEBT\s+INTEREST|(?:TO\s+A/)?C\s*:)\s*(?=\S)", re.I)
+LABOUR_WORDS = re.compile(r"\bLABOU?R\b", re.I)
+NOT_A_NAME = {"WELFARE", "SALARY", "RENT", "ESI", "EPFO", "GST", "TDS", "BRANCH", "PAID", "BANK", "TECHPROCESS", "CASH",
+              "DEPOSIT", "TRANSFER", "HEAD", "OFFICE", "FREEMEN", "INVESTMENTS", "PRIVATE", "LIMITED"}
+RETURNED = re.compile(r"\bRAP-REV\b|\b(?:IMPS|NEFT|RTGS|UPI)/REV\b", re.I)
+
+
+def payee(name: str) -> str:
+    """The person in a bank narration, without the label SIB prints before it ("KYC Complied Account <NAME>")."""
+    return re.sub(r"\s*\(\d+\)\s*$", "", BANK_LABEL.sub("", name or "")).strip()
+
+
 def is_agency_charge(b: dict) -> bool:
     return (b["side"] == "bank" and b["dir"] == "out" and b["amount"] <= AGENCY_CHARGE_MAX
             and bool(AGENCY_CHARGE.search(b.get("text") or b.get("name") or "")))
@@ -189,6 +202,9 @@ class Matcher:
         self.branches = tuple(branches)
         self.bank = bank
         self.book = book
+        for b in bank:
+            if BANK_LABEL.match(b.get("name") or ""):
+                b["name"] = payee(b["name"])
         self.window = window_days
         self.pool_collections = pool_collections
         self.used: set[str] = set()
@@ -255,8 +271,8 @@ class Matcher:
             self.add([b], [k], method if conf == confidence else method + " (ambiguous)", conf, note)
 
     # ------------------------------------------------------------------ passes
-    def run(self) -> list[dict]:
-        for direction in ("out", "in"):
+    def run(self, directions=("out", "in")) -> list[dict]:
+        for direction in directions:
             self.reference_pass(direction)
             if direction == "out":
                 self.agency_charge_pass()
@@ -276,10 +292,17 @@ class Matcher:
                            lambda b, k, floor=floor: s if (s := name_score(b["name"], k["name"])) >= floor else None,
                            "Amount + partial name", "review",
                            lambda b, k, s: f"Name similarity {s:.0f}% — bank '{b['name']}' vs book '{k['name']}'")
+            self.narration_pass(direction, same_day=True)
             if direction == "out":
+                self.returned_pass()
+                self.narration_net_pass()
+                self.person_total_pass()
+                self.same_count_pass("out")
+                self.payment_day_total_pass()
                 # Payments: a unique amount on the day is strong evidence, but the name must be checked.
                 self.unique_amount_pass(direction)
             else:
+                self.transfer_group_pass()
                 # Large credits are fund transfers (own accounts, loans taken), not EMIs: one of a kind on the day.
                 self.unique_amount_pass(direction, min_amount=BIG_CREDIT, same_day_only=True)
                 self.contra_pass()
@@ -287,7 +310,188 @@ class Matcher:
                 self.gold_sale_pass()
                 if self.pool_collections:
                     self.pooled_pass()
+                    self.same_count_pass("in")
         return self.matches
+
+    # -- vouchers without a name of their own: salary, rent, statutory dues, labour renewal …
+    def _named(self, b, k) -> int:
+        """How well the bank's payee is written in a voucher that has no customer name: 0 no, 1 first name, 2 full."""
+        toks = [t for t in clean_name(payee(b.get("name"))).split() if len(t) >= 3 and t not in NOT_A_NAME]
+        if not toks or k.get("name") and k.get("loan_ac"):
+            return 0
+        words = clean_name((k.get("narration") or k.get("text") or "").split(", A/c:")[0]).split()
+        joined = "".join(words)
+        near = lambda t: any(w[:1] == t[:1] and fuzz.ratio(w, t) >= 80 for w in words if len(w) >= 3)
+        hits = [near(t) for t in toks]
+        if all(hits) or "".join(toks) in joined:
+            return 2
+        return 1 if hits[0] or (len(toks[0]) >= 5 and toks[0] in joined) else 0
+
+    def person_total_pass(self):
+        """One transfer to an investor for the interest of many certificates (NCD, sub debt), each its own voucher,
+        booked at most three days before."""
+        squash = lambda n: clean_name(n).replace(" ", "")
+        for b in sorted(self.free(self.bank, "out"), key=lambda x: -x["amount"]):
+            if not b.get("name"):
+                continue
+            ks = [k for k in self.free(self.book, "out") if k.get("name") and 0 <= (b["date"] - k["date"]).days <= 3
+                  and k["amount"] < b["amount"] - TOL
+                  and (squash(k["name"]) == squash(b["name"]) or strong_name(b["name"], k["name"]))][:60]
+            target, reach = round(b["amount"] * 100), {0: []}
+            for k in ks:
+                for t, members in list(reach.items()):
+                    n = t + round(k["amount"] * 100)
+                    if n <= target and n not in reach and len(reach) < 20000:
+                        reach[n] = members + [k]
+                if target in reach:
+                    break
+            if len(reach.get(target, [])) >= 2:
+                got = reach[target]
+                self.add([b], got, "One transfer = several vouchers of the same person", "strong",
+                         f"{b['name']}: {len(got)} vouchers add up to {b['amount']:,.2f}")
+
+    def narration_pass(self, direction, same_day=False):
+        """Same amount, same day (or within the window) and the payee is written in the voucher's narration."""
+        pairs = []
+        books = [k for k in self.free(self.book, direction) if not k.get("loan_ac")]
+        for b in self.free(self.bank, direction):
+            for k in books:
+                if same_amount(b["amount"], k["amount"]) and self.ok_dates(b, k) \
+                        and (not same_day or b["date"] == k["date"]) and (s := self._named(b, k)):
+                    pairs.append((-s, days_apart(b["date"], k["date"]), str(b["key"]), str(k["key"]), b, k))
+        for s, gap, _, _, b, k in sorted(pairs, key=lambda p: p[:4]):
+            if b["key"] in self.used or k["key"] in self.used:
+                continue
+            self.add([b], [k], "Amount + name in narration", "strong" if s == -2 or gap == 0 else "review",
+                     f"Bank payee '{b['name']}' is written in the narration of Vchr {k.get('vno')}")
+
+    def returned_pass(self):
+        """The bank returned a payment (RAP-REV, IMPS/REV) and it was paid again: the credit and the second debit
+        cancel, and the voucher stays with the first debit."""
+        for c in self.free(self.bank, "in"):
+            if not RETURNED.search(c.get("text") or ""):
+                continue
+            named = [d for d in self.free(self.bank, "out") if same_amount(d["amount"], c["amount"])
+                     and self.ok_dates(c, d)]
+            who = [d for d in named if c.get("name") and re.search(r"[A-Za-z]{3}", c["name"])
+                   and name_score(re.sub(r"\s+(FI|N FI)$", "", c["name"]), d["name"]) >= STRONG]
+            pick = who or (named if len(named) == 1 else [])
+            if pick:
+                d = min(pick, key=lambda d: days_apart(d["date"], c["date"]))
+                self.add([c, d], [], "Returned by the bank and paid again", "strong" if who else "review",
+                         f"Return of {c['date']:%d-%m-%Y} cancels the payment to {d['name']} of {d['date']:%d-%m-%Y}")
+
+    def narration_net_pass(self):
+        """One voucher paid to several people, several vouchers paid in one debit, or a salary paid after deducting the
+        person's own loan instalments booked as receipts the same day."""
+        for k in self.free(self.book, "out"):
+            if k.get("loan_ac"):
+                continue
+            day = [b for b in self.free(self.bank, "out") if b["date"] == k["date"] and self._named(b, k)]
+            smaller = [b for b in day if b["amount"] < k["amount"] - TOL]
+            sub = find_subset(k["amount"], smaller, max_size=4) if len(smaller) >= 2 else None
+            if sub:
+                self.add(sub, [k], "One voucher paid in several debits", "strong",
+                         f"Vchr {k.get('vno')} = " + " + ".join(f"{b['name']} {b['amount']:,.2f}" for b in sub))
+                continue
+            for b in smaller:
+                own = [r for r in self.free(self.book, "in") if r["date"] == k["date"] and r.get("name")
+                       and strong_name(b["name"], r["name"])]
+                target = round(k["amount"] - b["amount"], 2)
+                one = [r for r in own if same_amount(r["amount"], target)]
+                got = one[:1] or find_subset(target, own, max_size=4)
+                if got:
+                    self.add([b], [k, *got], "Paid net of loan instalments", "strong",
+                             f"{b['name']}: Vchr {k.get('vno')} {k['amount']:,.2f} − own instalments "
+                             + " + ".join(f"{r['amount']:,.2f} (Vchr {r.get('vno')})" for r in got)
+                             + f" = {b['amount']:,.2f}")
+                    break
+        for b in self.free(self.bank, "out"):
+            ks = [k for k in self.free(self.book, "out") if k["date"] == b["date"] and not k.get("loan_ac")
+                  and k["amount"] < b["amount"] - TOL and self._named(b, k)]
+            sub = find_subset(b["amount"], ks) if len(ks) >= 2 else None
+            if sub:
+                self.add([b], sub, "Several vouchers paid in one debit", "strong",
+                         f"{b['name']}: {len(sub)} vouchers add up to this debit")
+
+    def same_count_pass(self, direction):
+        """On one day the same amount appears equally often on both sides, but nothing ties line to line (a relative
+        paid, or the voucher only says NET SALARY). The money agrees, so they are settled together."""
+        banks, books = defaultdict(list), defaultdict(list)
+        for i in self.free(self.bank, direction):
+            if not i.get("carried") and not RETURNED.search(i.get("text") or ""):
+                banks[(i["date"], round(i["amount"], 2))].append(i)
+        for i in self.free(self.book, direction):
+            if not i.get("carried"):
+                books[(i["date"], round(i["amount"], 2))].append(i)
+        per_day = defaultdict(list)
+        for key, bl in banks.items():
+            kl = books.get(key, [])
+            if len(bl) != len(kl) or (direction == "out" and any(k.get("loan_ac") or k.get("name") for k in kl)):
+                continue
+            if direction == "in":
+                per_day[key[0]].append((key[1], bl, kl))
+            elif len(bl) >= 2:
+                self.add(bl, kl, "Same amount and count on the day", "review",
+                         f"{len(bl)} × {key[1]:,.2f} on {key[0]:%d-%m-%Y}: bank "
+                         + ", ".join(b["name"] or "—" for b in bl[:6]) + " / book "
+                         + ", ".join(k["name"] or f"Vchr {k.get('vno')}" for k in kl[:6]))
+        # collections: one group for the day, never a lone pair (a single receipt that only shares its amount with
+        # an unrelated credit must stay visible)
+        for d, groups in per_day.items():
+            bl = [x for g in groups for x in g[1]]
+            kl = [x for g in groups for x in g[2]]
+            if len(bl) >= 2:
+                self.add(bl, kl, "Collections pooled by amount on the day", "review",
+                         f"{len(bl)} bank credits and {len(kl)} book receipts for {d:%d-%m-%Y} have the same amounts, equally "
+                         f"often, but names do not agree: " + ", ".join(f"{len(g[1])} × {g[0]:,.0f}" for g in groups))
+
+    def payment_day_total_pass(self):
+        """Office expenses are often booked branch by branch and paid in a few transfers (GST, ESI, PF, a supplier).
+        When the vouchers left for a day equal the debits left for that day, or a few of them, they belong together.
+        Loan payments are never pooled: a wrong beneficiary must stay visible."""
+        banks, books = defaultdict(list), defaultdict(list)
+        for i in self.free(self.bank, "out"):
+            if not i.get("carried"):
+                banks[i["date"]].append(i)
+        for i in self.free(self.book, "out"):
+            if not i.get("carried") and not i.get("loan_ac") and not i.get("name"):
+                books[i["date"]].append(i)
+        for d, kl in books.items():
+            bl, total = banks.get(d, []), round(sum(k["amount"] for k in kl), 2)
+            if not bl:
+                continue
+            sub = bl if same_amount(sum(b["amount"] for b in bl), total) else \
+                ([b for b in bl if same_amount(b["amount"], total)][:1] or find_subset(total, bl))
+            if sub and len(sub) + len(kl) > 2:
+                self.add(sub, kl, "Expenses agree on the day total", "review",
+                         f"{len(kl)} expense vouchers of {d:%d-%m-%Y} = "
+                         + " + ".join(f"{b['name']} {b['amount']:,.2f}" for b in sub[:8]) + f" = {total:,.2f}")
+
+    def transfer_group_pass(self):
+        """Branch transfers booked in parts, or several transfers of one branch booked as one entry, same day."""
+        is_tr = lambda k: not k.get("loan_ac") and OWN_TRANSFER_WORDS.search(clean_name(k.get("narration") or k.get("text") or ""))
+        for b in self.free(self.bank, "in"):
+            if b.get("channel") == "SWEEP":
+                ks = [k for k in self.free(self.book, "in") if k["date"] == b["date"] and is_tr(k)
+                      and k["amount"] < b["amount"] - TOL]
+                sub = find_subset(b["amount"], ks, max_size=3) if len(ks) >= 2 else None
+                if sub:
+                    self.add([b], sub, "Branch transfer booked in parts", "review",
+                             f"{len(sub)} transfer entries add up to {b['name']}")
+        for k in self.free(self.book, "in"):
+            if not is_tr(k):
+                continue
+            by = defaultdict(list)
+            for b in self.free(self.bank, "in"):
+                if b.get("channel") == "SWEEP" and b["date"] == k["date"] and b["amount"] < k["amount"] - TOL:
+                    by[b["name"]].append(b)
+            for name, bl in by.items():
+                sub = find_subset(k["amount"], bl, max_size=3) if len(bl) >= 2 else None
+                if sub:
+                    self.add(sub, [k], "Several branch transfers = one entry", "review",
+                             f"{len(sub)} transfers from {name} add up to Vchr {k.get('vno')}")
+                    break
 
     def pooled_pass(self):
         """Collections left over after all pairing rules. If, for a date, the unpaired bank
@@ -651,15 +855,19 @@ class Matcher:
                 continue
             found = []
             for p in pays:
-                if (p["key"] in self.used or not in_time(b, p) or p["amount"] <= b["amount"] + TOL
-                        or not strong_name(b["name"], p["name"])):
+                if p["key"] in self.used or not in_time(b, p) or p["amount"] <= b["amount"] + TOL:
+                    continue
+                # the bank cut or expanded the initials: the exact net amount still says it, but a person confirms
+                loose = not strong_name(b["name"], p["name"])
+                if loose and not (p["date"] == b["date"] and len(clean_name(b["name"]).split()[0:1][0] if clean_name(b["name"]) else "") >= 4
+                                  and clean_name(b["name"]).split()[0] == (clean_name(p["name"]).split() or [""])[0]):
                     continue
                 closes = closing(p)
                 target = round(p["amount"] - b["amount"], 2)
                 one = [r for r in closes if same_amount(r["amount"], target) and other_loan(p, [r])]
                 sub = [one[0]] if one else find_subset(target, closes, max_size=3)
                 if sub and other_loan(p, sub):
-                    found.append((p, sub, len(one) > 1))
+                    found.append((p, sub, len(one) > 1 or loose))
             if found:
                 settle([b], found, lambda p, parts, b=b: f"{p['name']}: new loan {label(p)} − adjusted to old loan {parts} "
                                                          f"= ₹{inr(b['amount'])} paid by bank on {b['date']:%d-%m-%Y}")
@@ -700,6 +908,13 @@ class Matcher:
     def agency_charge_pass(self):
         """TECHPROCESS debits are small agency charges, one line per branch. The ERP books them as one expense
         voucher that names the agency: pair it with a run of consecutive open charges that adds up to it exactly."""
+        # the branches book them one by one the same day as LABOUR RENEWAL
+        for b in self.free(self.bank, "out"):
+            if is_agency_charge(b):
+                k = next((k for k in self.free(self.book, "out") if k["date"] == b["date"] and same_amount(k["amount"], b["amount"])
+                          and LABOUR_WORDS.search(k.get("narration") or k.get("text") or "")), None)
+                if k:
+                    self.add([b], [k], "Labour renewal (TECHPROCESS)", "strong", f"Booked as labour renewal in Vchr {k.get('vno')}")
         charges = sorted((b for b in self.free(self.bank, "out") if is_agency_charge(b)),
                          key=lambda b: (b["date"], b.get("row_no") or 0))
         for k in self.free(self.book, "out"):
@@ -823,10 +1038,11 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
     charges = [b for b in bank if b["key"] not in matched and account_type != "collection" and is_agency_charge(b)]
     if charges:
         f("medium", "AGENCY_CHARGES", f"{len(charges)} TECHPROCESS charge(s), ₹{inr(sum(b['amount'] for b in charges))}, "
-          "to be booked as an expense",
+          "not matched to a voucher",
           f"Agency charges debited by the bank from {min(b['date'] for b in charges):%d-%m-%Y} to "
-          f"{max(b['date'] for b in charges):%d-%m-%Y}, not yet in the bank book. Pass one expense voucher in the ERP for "
-          "the total, with TECHPROCESS in the narration: the app then clears all of them together.",
+          f"{max(b['date'] for b in charges):%d-%m-%Y}, with no voucher of the same amount on the same day. They are "
+          "usually booked by the branches as LABOUR RENEWAL: look for that voucher under another date or amount before "
+          "passing a new one.",
           [b["key"] for b in charges])
     charge_keys = {b["key"] for b in charges}
     for b in bank:
@@ -919,9 +1135,16 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
         f("info", "RENEWALS_ADJUSTED", f"{len(renewals)} loan renewal(s) adjusted automatically",
           "Only the balance moved through the bank; the rest was adjusted to the old loan in the bank book. No action "
           "needed. " + " | ".join(m["note"] for m in renewals), [x for m in renewals for x in (*m["bank"], *m["book"])])
+    pooled_out = [m for m in matches if m["method"] in ("Same amount and count on the day", "Expenses agree on the day total")
+                  and any(byk[x]["dir"] == "out" for x in m["bank"] if x in byk)]
+    if pooled_out:
+        f("medium", "PAYMENTS_POOLED", f"{len(pooled_out)} group(s) of payments agree on amount and day, not on name",
+          "The money agrees, but the vouchers do not name who was paid. Spot-check: "
+          + " | ".join(m["note"] for m in pooled_out), [x for m in pooled_out for x in (*m["bank"], *m["book"])])
+    pooled_ids = {id(m) for m in pooled_out}
     soft_in = []
     for m in matches:
-        if m["confidence"] != "review":
+        if m["confidence"] != "review" or id(m) in pooled_ids:
             continue
         items = [byk[x] for x in (*m["bank"], *m["book"]) if x in byk]
         if not items:
