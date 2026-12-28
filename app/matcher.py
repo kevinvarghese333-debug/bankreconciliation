@@ -33,7 +33,14 @@ STRONG = 85
 PARTIAL = 60      # payments: flag for review from 60%
 PARTIAL_IN = 72   # collections: be stricter, payers are often relatives
 GROUP_NAME = 85   # every member of a "same name" group must clearly be the same person
+AGENCY_CHARGE = re.compile(r"\bTECH\s*-?\s*PROCESS", re.I)
+AGENCY_CHARGE_MAX = 5000.0   # a TECHPROCESS debit above this is not a routine charge: it stays an exception of its own
 TITLES = re.compile(r"\b(MRS|MR|MS|SMT|SRI|SHRI|DR|MISS|KUM)\b\.?")
+
+
+def is_agency_charge(b: dict) -> bool:
+    return (b["side"] == "bank" and b["dir"] == "out" and b["amount"] <= AGENCY_CHARGE_MAX
+            and bool(AGENCY_CHARGE.search(b.get("text") or b.get("name") or "")))
 
 
 def clean_name(s: str) -> str:
@@ -251,6 +258,8 @@ class Matcher:
     def run(self) -> list[dict]:
         for direction in ("out", "in"):
             self.reference_pass(direction)
+            if direction == "out":
+                self.agency_charge_pass()
             if direction == "in":
                 self.nach_pass()
             self.sweep_pass(direction)
@@ -274,6 +283,7 @@ class Matcher:
                 # Large credits are fund transfers (own accounts, loans taken), not EMIs: one of a kind on the day.
                 self.unique_amount_pass(direction, min_amount=BIG_CREDIT, same_day_only=True)
                 self.contra_pass()
+                self.renewal_nil_pass()
                 self.gold_sale_pass()
                 if self.pool_collections:
                     self.pooled_pass()
@@ -595,47 +605,119 @@ class Matcher:
                          f"{len(sub)} receipt(s) add up to this NACH credit; other NACH entries remain — confirm the split")
 
     def renewal_pass(self):
-        """Loan renewal settled net: the bank pays only (new loan − closure of the old loan), while the
-        bank book carries the new disbursal in full and a receipt closing the old loan.
+        """Loan renewal settled net: the ERP books the new loan in full as a payment and the amount adjusted to the
+        old loan as a receipt, while only the balance moves through the bank.
 
-        bank debit = book payment (new loan) − book receipt(s) (old loan closed), when
-          * same day,
-          * the bank beneficiary is the same person as the new loan (strong name rule),
-          * the closing receipt carries exactly the same customer name as the new loan,
-          * the loan accounts differ, and
-          * the receipt is not a real bank credit (its UPI ref is not on any bank credit).
-        Always 'review', so a person confirms it."""
+          new loan > old loan:  bank debit  = new loan payment − receipt(s) of the same customer
+          old loan > new loan:  bank credit = receipt(s) − new loan payment
+          equal:                nothing reaches the bank
+
+        Both vouchers are on the same day, with exactly the same customer name; the bank line is the same person
+        (strong name rule) and may arrive some days after the vouchers, because direct payments are debited the next
+        working day; and the receipt is not itself a bank credit (its UPI ref is on none). When one combination fits,
+        it is adjusted without asking and only noted; when several fit, a person confirms."""
+        from .parsers import inr
         bank_in_l4 = {(x.get("ref") or "")[-4:] for x in self.bank if x["dir"] == "in" and x.get("ref")}
         squash = lambda n: clean_name(n).replace(" ", "")
-        for b in sorted(self.free(self.bank, "out"), key=lambda x: -x["amount"]):
-            if not b.get("name") or b["key"] in self.used:
-                continue
-            found = []
-            for p in self.free(self.book, "out"):
-                if (p["date"] != b["date"] or p["amount"] <= b["amount"] + TOL or not p.get("name")
-                        or not strong_name(b["name"], p["name"])):
-                    continue
-                closes = [r for r in self.free(self.book, "in")
-                          if r["date"] == p["date"] and r.get("name") and squash(r["name"]) == squash(p["name"])
-                          and not (p.get("loan_ac") and r.get("loan_ac") == p["loan_ac"])
-                          and not (r.get("l4") and r["l4"] in bank_in_l4)]
-                target = round(p["amount"] - b["amount"], 2)
-                one = [r for r in closes if same_amount(r["amount"], target)]
-                sub = [one[0]] if one else find_subset(target, closes, max_size=3)
-                if sub:
-                    found.append((p, sub, len(one) > 1))
-            if not found:
-                continue
+        by_name = defaultdict(list)
+        for r in self.free(self.book, "in"):
+            if r.get("name") and not (r.get("l4") and r["l4"] in bank_in_l4):
+                by_name[(r["date"], squash(r["name"]))].append(r)
+        pays = [p for p in self.free(self.book, "out") if p.get("name") and (p["date"], squash(p["name"])) in by_name]
+
+        def closing(p):
+            """Receipts that can be the old loan's side of p; a fee on the new loan itself may be deducted too."""
+            return [r for r in by_name[(p["date"], squash(p["name"]))] if r["key"] not in self.used]
+
+        def other_loan(p, sub):
+            return any(not (p.get("loan_ac") and r.get("loan_ac") == p["loan_ac"]) for r in sub)
+
+        def label(i):
+            return f"₹{inr(i['amount'])} (Vchr {i['vno']}" + (f", loan {i['loan_ac']}" if i.get("loan_ac") else "") + ")"
+
+        def in_time(b, p):
+            return p["date"] <= b["date"] and (b["date"] - p["date"]).days <= self.window
+
+        def settle(bank_items, found, note_fn):
             p, sub, dup = found[0]
             ambiguous = len(found) > 1 or dup
-            from .parsers import inr
-            parts = " + ".join(f"₹{inr(r['amount'])} (Vchr {r['vno']}" + (f", loan {r['loan_ac']}" if r.get("loan_ac") else "")
-                               + ")" for r in sub)
-            note = (f"Bank paid ₹{inr(b['amount'])} = new loan ₹{inr(p['amount'])} (Vchr {p['vno']}"
-                    + (f", loan {p['loan_ac']}" if p.get("loan_ac") else "") + f") − old loan closed {parts}")
-            if ambiguous:
-                note += " — more than one combination fits; confirm the right one"
-            self.add([b], [p, *sub], "Renewal — net settled" + (" (ambiguous)" if ambiguous else ""), "review", note)
+            self.add(bank_items, [p, *sub], "Renewal — net settled" + (" (ambiguous)" if ambiguous else ""),
+                     "review" if ambiguous else "strong",
+                     note_fn(p, " + ".join(label(r) for r in sub))
+                     + (" — more than one combination fits; confirm the right one" if ambiguous else ""))
+
+        for b in sorted(self.free(self.bank, "out"), key=lambda x: (x["date"], -x["amount"])):
+            if not b.get("name"):
+                continue
+            found = []
+            for p in pays:
+                if (p["key"] in self.used or not in_time(b, p) or p["amount"] <= b["amount"] + TOL
+                        or not strong_name(b["name"], p["name"])):
+                    continue
+                closes = closing(p)
+                target = round(p["amount"] - b["amount"], 2)
+                one = [r for r in closes if same_amount(r["amount"], target) and other_loan(p, [r])]
+                sub = [one[0]] if one else find_subset(target, closes, max_size=3)
+                if sub and other_loan(p, sub):
+                    found.append((p, sub, len(one) > 1))
+            if found:
+                settle([b], found, lambda p, parts, b=b: f"{p['name']}: new loan {label(p)} − adjusted to old loan {parts} "
+                                                         f"= ₹{inr(b['amount'])} paid by bank on {b['date']:%d-%m-%Y}")
+
+        for b in sorted(self.free(self.bank, "in"), key=lambda x: (x["date"], -x["amount"])):
+            if not b.get("name"):
+                continue
+            # a receipt booked for exactly this credit is an ordinary collection, not a renewal
+            if any(same_amount(r["amount"], b["amount"]) and self.ok_dates(b, r) for r in self.free(self.book, "in")):
+                continue
+            found = []
+            for p in pays:
+                if p["key"] in self.used or not in_time(b, p) or not strong_name(b["name"], p["name"]):
+                    continue
+                target = round(p["amount"] + b["amount"], 2)
+                one = [r for r in closing(p) if same_amount(r["amount"], target) and other_loan(p, [r])]
+                if one:
+                    found.append((p, [one[0]], len(one) > 1))
+            if found:
+                settle([b], found, lambda p, parts, b=b: f"{p['name']}: old loan closed {parts} − new loan {label(p)} "
+                                                         f"= ₹{inr(b['amount'])} received by bank on {b['date']:%d-%m-%Y}")
+
+    def renewal_nil_pass(self):
+        """New loan and old loan for exactly the same amount: nothing passes through the bank. Last of the payment and
+        receipt rules, so a real debit or credit has already taken its own voucher."""
+        squash = lambda n: clean_name(n).replace(" ", "")
+        for p in self.free(self.book, "out"):
+            if not p.get("name") or not p.get("loan_ac"):
+                continue
+            hit = [r for r in self.free(self.book, "in") if r["date"] == p["date"] and same_amount(r["amount"], p["amount"])
+                   and r.get("name") and squash(r["name"]) == squash(p["name"])
+                   and r.get("loan_ac") and r["loan_ac"] != p["loan_ac"]]
+            if len(hit) == 1:
+                self.add([], [p, hit[0]], "Renewal — net settled", "strong",
+                         f"{p['name']}: new loan {p['loan_ac']} (Vchr {p.get('vno')}) fully adjusted to old loan "
+                         f"{hit[0]['loan_ac']} (Vchr {hit[0].get('vno')}), {p['amount']:,.2f}; nothing through the bank")
+
+    def agency_charge_pass(self):
+        """TECHPROCESS debits are small agency charges, one line per branch. The ERP books them as one expense
+        voucher that names the agency: pair it with a run of consecutive open charges that adds up to it exactly."""
+        charges = sorted((b for b in self.free(self.bank, "out") if is_agency_charge(b)),
+                         key=lambda b: (b["date"], b.get("row_no") or 0))
+        for k in self.free(self.book, "out"):
+            if not AGENCY_CHARGE.search(" ".join(str(k.get(x) or "") for x in ("text", "accounts", "narration", "notes"))):
+                continue
+            cl = [b for b in charges if b["key"] not in self.used]
+            lo, tot = 0, 0.0
+            for hi, b in enumerate(cl):
+                tot = round(tot + b["amount"], 2)
+                while tot > k["amount"] + TOL and lo < hi:
+                    tot = round(tot - cl[lo]["amount"], 2)
+                    lo += 1
+                if same_amount(tot, k["amount"]):
+                    run = cl[lo:hi + 1]
+                    self.add(run, [k], "Agency charges booked together", "strong",
+                             f"{len(run)} TECHPROCESS charge(s), {run[0]['date']:%d-%m-%Y} to {run[-1]['date']:%d-%m-%Y}, "
+                             f"booked in Vchr {k.get('vno')}")
+                    break
 
     def unique_amount_pass(self, direction, min_amount=0.0, same_day_only=False):
         """Only one bank and one book line left with this amount (within the date window).
@@ -738,8 +820,17 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
 
     # unmatched lines
     waiting = defaultdict(list)          # holiday date -> credits waiting for the next working day's book
+    charges = [b for b in bank if b["key"] not in matched and account_type != "collection" and is_agency_charge(b)]
+    if charges:
+        f("medium", "AGENCY_CHARGES", f"{len(charges)} TECHPROCESS charge(s), ₹{inr(sum(b['amount'] for b in charges))}, "
+          "to be booked as an expense",
+          f"Agency charges debited by the bank from {min(b['date'] for b in charges):%d-%m-%Y} to "
+          f"{max(b['date'] for b in charges):%d-%m-%Y}, not yet in the bank book. Pass one expense voucher in the ERP for "
+          "the total, with TECHPROCESS in the narration: the app then clears all of them together.",
+          [b["key"] for b in charges])
+    charge_keys = {b["key"] for b in charges}
     for b in bank:
-        if b["key"] in matched:
+        if b["key"] in matched or b["key"] in charge_keys:
             continue
         if b["date"] in holidays:
             hol = day_label(b["date"], holidays)
@@ -822,6 +913,12 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
               f"Vchr {k['vno']} · {k['date']:%d-%m-%Y} · ₹{inr(k['amount'])} · {k['name']}{aged}", [k["key"]])
 
     # weak matches: on payments money may have gone to the wrong person
+    renewals = [m for m in matches if m["method"].startswith("Renewal") and "(ambiguous)" not in m["method"]
+                and any(x in byk for x in (*m["bank"], *m["book"]))]
+    if renewals:
+        f("info", "RENEWALS_ADJUSTED", f"{len(renewals)} loan renewal(s) adjusted automatically",
+          "Only the balance moved through the bank; the rest was adjusted to the old loan in the bank book. No action "
+          "needed. " + " | ".join(m["note"] for m in renewals), [x for m in renewals for x in (*m["bank"], *m["book"])])
     soft_in = []
     for m in matches:
         if m["confidence"] != "review":
@@ -836,7 +933,9 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
               m["note"] + ". Find out who changed it and why.", [*m["bank"], *m["book"]])
             continue
         if m["method"].startswith("Renewal"):
-            f("high" if "(ambiguous)" in m["method"] else "medium", "RENEWAL_NETTED",
+            if "(ambiguous)" not in m["method"]:
+                continue
+            f("high", "RENEWAL_NETTED",
               "Loan renewal settled net — verify",
               f"{m['note']}. Confirm the old loan was closed and the new loan paid the balance.",
               [*m["bank"], *m["book"]])
@@ -1063,6 +1162,8 @@ def compute_brs(book_closing: float, bank_closing: float, open_bank: list[dict],
         "c_holiday": round(sum(i["amount"] for i in hol), 2),
         "c_holiday_count": len(hol),
         "less_bank_debits_not_in_book": d,
+        "d_charges": round(sum(i["amount"] for i in open_bank if is_agency_charge(i)), 2),
+        "d_charges_count": sum(1 for i in open_bank if is_agency_charge(i)),
         "opening_diff": opening_diff,
         "computed_bank_balance": computed,
         "bank_closing": bank_closing,

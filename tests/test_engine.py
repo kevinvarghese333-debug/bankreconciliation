@@ -642,9 +642,9 @@ def test_renewal_net_settlement(conn, tmp_path):
     mid = m_of["ARUN PRAKASH29500.0"]
     assert mid and m_of["ARUN PRAKASH180000.0"] == mid and m_of["ARUN PRAKASH150500.0"] == mid
     row = conn.execute("SELECT method, confidence, note FROM matches WHERE id=?", (mid,)).fetchone()
-    assert row[0] == "Renewal — net settled" and row[1] == "review" and "1,50,500.00" in row[2]
-    f = [x for x in flags(conn, rid) if x["code"] == "RENEWAL_NETTED"]
-    assert len(f) == 1 and f[0]["severity"] == "medium"
+    assert row[0] == "Renewal — net settled" and row[1] == "strong" and "1,50,500.00" in row[2]
+    f = [x for x in flags(conn, rid) if x["code"] == "RENEWALS_ADJUSTED"]
+    assert len(f) == 1 and f[0]["severity"] == "info"
     assert m_of["MINI JOSE10000.0"] is None or m_of["MINI JOSE10000.0"] != m_of["MINI JOSE15000.0"]
     assert brs(conn, rid)["tallies"]
 
@@ -722,7 +722,7 @@ def test_recheck_applies_new_rules_to_old_runs(conn, tmp_path):
     assert out["new_matches"] == 2 and out["open_after"] == out["open_before"] - 5
     # recorded on day 1, so day 1's own exceptions are corrected too
     assert {r[0] for r in conn.execute("SELECT run_id FROM matches WHERE created_by='system (re-check)'")} == {r1}
-    assert "TIMING_BANK_DEBIT" not in codes(conn, r1) and "RENEWAL_NETTED" in codes(conn, r1)
+    assert "TIMING_BANK_DEBIT" not in codes(conn, r1) and "RENEWALS_ADJUSTED" in codes(conn, r1)
     assert "BANK_DEBIT_NOT_IN_BOOK" not in codes(conn, r2)
     assert conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == manual_before + 2
     assert brs(conn, r1)["tallies"] and brs(conn, r2)["tallies"]
@@ -1546,3 +1546,50 @@ def test_main_account_gold_sale_contra_and_difference_shown(conn, tmp_path):
     page = admin.get(f"/runs/{rid}").text
     assert "Bank − book difference" in page and "₹86,628.00" in page and "Payments in book, not in bank (2)" in page
     assert admin.get(f"/runs/{rid}/excel").status_code == 200
+
+
+def _flag_codes(conn, rid):
+    return {f["code"]: f for f in json.loads(conn.execute("SELECT flags_json FROM runs WHERE id=?", (rid,)).fetchone()[0])}
+
+
+def test_renewals_adjusted_automatically(conn, tmp_path):
+    """28-12-2026: new loan 50,000, 40,000 adjusted to the old loan, 10,000 debited by the bank the next day. Also an
+    old loan larger than the new one, and one renewed for the same amount. Noted, not raised one by one."""
+    d1, d2 = date(2026, 12, 22), date(2026, 12, 23)
+    pay = lambda v, n, l, a: dict(vno=v, name=n, loan_ac=l, payment=a)
+    rec = lambda v, n, l, a: dict(vno=v, name=n, loan_ac=l, receipt=a)
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 100000,
+                      [_upi("635600000001", "DEEPTHI MOHAN", 5000)],
+                      [pay(1, "ASHA VARMA", "501", 50000), rec(2, "ASHA VARMA", "101", 40000),
+                       pay(3, "DEEPTHI MOHAN", "502", 25000), rec(4, "DEEPTHI MOHAN", "102", 30000),
+                       pay(5, "ELSA JACOB", "503", 15000), rec(6, "ELSA JACOB", "103", 15000)], confirmed=True)
+    assert sorted(i["amount"] for i in engine.open_items_as_of(conn, 1, r1)) == [40000, 50000]
+    r2, bc, kc = _day(conn, tmp_path, 2, d2, bc, [("RAP/635700000009/ 100231220261 /ASHA VARMA", 10000, 0)],
+                      [rec(7, "FARIS", "9", 1)], book_op=kc, confirmed=True)
+    assert [i["amount"] for i in engine.open_items_as_of(conn, 1, r2)] == [1]
+    fl = _flag_codes(conn, r2)
+    assert fl["RENEWALS_ADJUSTED"]["severity"] == "info" and "ASHA VARMA" in fl["RENEWALS_ADJUSTED"]["detail"]
+    assert "RENEWAL_NETTED" not in fl and brs(conn, r2)["clean"]
+
+
+def test_renewal_with_two_possible_answers_still_asks(conn, tmp_path):
+    d = date(2026, 12, 23)
+    r, bc, kc = _day(conn, tmp_path, 1, d, 100000, [("RAP/635700000009/ 100231220261 /ASHA VARMA", 10000, 0)],
+                     [dict(vno=1, name="ASHA VARMA", loan_ac="501", payment=50000),
+                      dict(vno=2, name="ASHA VARMA", loan_ac="101", receipt=40000),
+                      dict(vno=3, name="ASHA VARMA", loan_ac="102", receipt=40000)], confirmed=True)
+    assert _flag_codes(conn, r)["RENEWAL_NETTED"]["severity"] == "high"
+
+
+def test_techprocess_charges_grouped_and_cleared_by_one_voucher(conn, tmp_path):
+    d1, d2 = date(2026, 12, 22), date(2026, 12, 23)
+    tp = lambda br, a: (f"TECHPROCESS-{br}-92563850-89692015", a, 0)
+    r1, bc, kc = _day(conn, tmp_path, 1, d1, 100000, [tp("ALOOR", 135), tp("KALADY", 525), tp("CHERAI", 9000)],
+                      [dict(vno=1, name="FARIS", loan_ac="9", receipt=1)], confirmed=True)
+    b1, fl = brs(conn, r1), _flag_codes(conn, r1)
+    assert fl["AGENCY_CHARGES"]["title"].startswith("2 TECHPROCESS") and "TIMING_BANK_DEBIT" in fl
+    assert (b1["d_charges_count"], b1["d_charges"]) == (2, 660) and b1["tallies"]      # still in the BRS until booked
+    r2, bc, kc = _day(conn, tmp_path, 2, d2, bc, [tp("VAIKOM", 265)],
+                      [dict(vno=2, name="", payment=925, accounts="Bank charges",
+                            narration="TECHPROCESS charges December, A/c: VCHR, A/c No: 0, Name: ")], book_op=kc, confirmed=True)
+    assert brs(conn, r2)["d_charges_count"] == 0 and "AGENCY_CHARGES" not in _flag_codes(conn, r2)

@@ -1192,11 +1192,13 @@ def recheck_account(conn, account_id: int, user: str) -> dict:
         m = Matcher(bank, book, window_days=WINDOW_DAYS, branches=branch_names)
         m.sweep_pass("out")
         m.sweep_pass("in")
+        m.agency_charge_pass()
         m.renewal_pass()
         m.nach_pass()
         m.jlg_group_pass()
         m.unique_amount_pass("in", min_amount=BIG_CREDIT, same_day_only=True)
         m.contra_pass()
+        m.renewal_nil_pass()
         m.gold_sale_pass()
         m.pooled_pass()
         byk = {i["key"]: i for i in open_}
@@ -1227,10 +1229,12 @@ def recheck_account(conn, account_id: int, user: str) -> dict:
                              (kind + mt["method"][len("Amount only"):], why + " · confirmed on re-check", mt["id"]))
                 methods[kind] += 1
                 first_run = mt["run_id"] if first_run is None else min(first_run, mt["run_id"])
-        if first_run is not None:
-            for r in conn.execute("SELECT id FROM runs WHERE account_id=? AND id>=? ORDER BY id",
-                                  (account_id, first_run)).fetchall():
-                refresh_run(conn, r["id"])
+        # renewals that an earlier version left for a person to verify, although only one combination fits
+        conn.execute("UPDATE matches SET confidence='strong' WHERE account_id=? AND manual=0 AND confidence='review' "
+                     "AND method='Renewal — net settled'", (account_id,))
+        # every day is recomputed: newer rules also change how exceptions are grouped
+        for r in conn.execute("SELECT id FROM runs WHERE account_id=? ORDER BY id", (account_id,)).fetchall():
+            refresh_run(conn, r["id"])
         open_after = len(open_items_as_of(conn, account_id, last["id"]))
         summary = {"account": acc["nickname"], "new_matches": sum(methods.values()), "methods": dict(methods),
                    "open_before": open_before, "open_after": open_after}
