@@ -209,6 +209,7 @@ class Matcher:
         self.pool_collections = pool_collections
         self.used: set[str] = set()
         self.matches: list[dict] = []
+        self.extras: dict[str, str] = {}     # open line -> why it is only "one of" several alike
 
     # ------------------------------------------------------------------ plumbing
     def placeholder_refs(self) -> set[str]:
@@ -427,24 +428,45 @@ class Matcher:
         per_day = defaultdict(list)
         for key, bl in banks.items():
             kl = books.get(key, [])
-            if len(bl) != len(kl) or (direction == "out" and any(k.get("loan_ac") or k.get("name") for k in kl)):
-                continue
             if direction == "in":
-                per_day[key[0]].append((key[1], bl, kl))
-            elif len(bl) >= 2:
+                if kl:
+                    per_day[key[0]].append((key[1], bl, kl))
+                continue
+            if len(bl) != len(kl) or any(k.get("loan_ac") or k.get("name") for k in kl):
+                continue
+            if len(bl) >= 2:
                 self.add(bl, kl, "Same amount and count on the day", "review",
                          f"{len(bl)} × {key[1]:,.2f} on {key[0]:%d-%m-%Y}: bank "
                          + ", ".join(b["name"] or "—" for b in bl[:6]) + " / book "
                          + ", ".join(k["name"] or f"Vchr {k.get('vno')}" for k in kl[:6]))
         # collections: one group for the day, never a lone pair (a single receipt that only shares its amount with
         # an unrelated credit must stay visible)
+        # Counts may differ (11 credits of 800, 10 receipts of 800): the closest names are settled, the surplus stays
+        # open and says that it is only one of several alike (decided 28-12-2026).
         for d, groups in per_day.items():
-            bl = [x for g in groups for x in g[1]]
-            kl = [x for g in groups for x in g[2]]
-            if len(bl) >= 2:
-                self.add(bl, kl, "Collections pooled by amount on the day", "review",
-                         f"{len(bl)} bank credits and {len(kl)} book receipts for {d:%d-%m-%Y} have the same amounts, equally "
-                         f"often, but names do not agree: " + ", ".join(f"{len(g[1])} × {g[0]:,.0f}" for g in groups))
+            if sum(min(len(b), len(k)) for _, b, k in groups) < 2:
+                continue
+            bl, kl, parts = [], [], []
+            for amt, bs, ks in groups:
+                n = min(len(bs), len(ks))
+                ranked = sorted(((name_score(b["name"], k["name"]), str(b["key"]), str(k["key"]), b, k)
+                                 for b in bs for k in ks), key=lambda p: (-p[0], p[1], p[2]))
+                gb, gk = {}, {}
+                for _, x, y, b, k in ranked:
+                    if x not in gb and y not in gk:
+                        gb[x], gk[y] = b, k
+                bl += gb.values()
+                kl += gk.values()
+                parts.append(f"{n} × {amt:,.0f}")
+                for side, alls, got in (("bank credits", bs, gb), ("book receipts", ks, gk)):
+                    rest = [i for i in alls if str(i["key"]) not in got]
+                    for i in rest:
+                        self.extras[i["key"]] = (
+                            f"One of {len(alls)} {side} of {amt:,.0f} on {d:%d-%m-%Y}, against {n} on the other side: {len(rest)} "
+                            "is left over, but it may be any of: " + ", ".join(x["name"] or "—" for x in alls[:15]))
+            self.add(bl, kl, "Collections pooled by amount on the day", "review",
+                     f"{len(bl)} bank credits and {len(kl)} book receipts for {d:%d-%m-%Y} have the same amounts, but names "
+                     "do not agree: " + ", ".join(parts))
 
     def payment_day_total_pass(self):
         """Office expenses are often booked branch by branch and paid in a few transfers (GST, ESI, PF, a supplier).
@@ -1352,6 +1374,10 @@ def build_flags(bank: list[dict], book: list[dict], matches: list[dict], account
         f("info", "DATA_ENTRY_NOREF", f"{len(no_ref)} receipt(s) booked without a UPI reference",
           ", ".join(k["name"] for k in no_ref[:10]), [k["key"] for k in no_ref])
 
+    for x in flags:
+        note = byk[x["keys"][0]].get("note") if len(x["keys"]) == 1 and x["keys"][0] in byk else ""
+        if note and note.startswith("One of "):
+            x["detail"] += ". " + note
     flags.sort(key=lambda x: SEV_ORDER[x["severity"]])
     return flags
 

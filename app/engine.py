@@ -849,8 +849,10 @@ def _reconcile(conn, account_id, bank_path, bank_name, book_path, book_name, use
         branch_names = [n for r in conn.execute("SELECT branch, nickname FROM accounts")
                         for n in (r["branch"], r["nickname"]) if n]
         branch_names += [b.get("branch", "") for b in book_items if b.get("branch")]
-        matches = Matcher(bank_items, book_items, window_days=WINDOW_DAYS,
-                          holidays=holiday_dates(conn, account_id, run_id), branches=branch_names).run()
+        mm_ = Matcher(bank_items, book_items, window_days=WINDOW_DAYS,
+                      holidays=holiday_dates(conn, account_id, run_id), branches=branch_names)
+        matches = mm_.run()
+        note_extras(conn, mm_.extras)
         for m in matches:
             carried_keys = [k for k in (*m["bank"], *m["book"]) if any(c["key"] == k for c in carried)]
             note = m["note"]
@@ -1062,6 +1064,12 @@ def unmatch(conn, match_id: int, user: str, reason: str) -> None:
         db.audit(conn, user, "unmatch", f"Match #{match_id} ({m['method']}) removed · {reason.strip()}")
 
 
+def note_extras(conn, extras: dict) -> None:
+    """Write on a left-over collection that it is only one of several alike; a note typed by a person is kept."""
+    for key, note in extras.items():
+        conn.execute("UPDATE items SET note=? WHERE id=? AND COALESCE(note,'')=''", (note, int(key)))
+
+
 def add_note(conn, item_id: int, note: str, user: str) -> None:
     with db.tx(conn):
         conn.execute("UPDATE items SET note=? WHERE id=?", (note.strip(), item_id))
@@ -1202,6 +1210,7 @@ def recheck_account(conn, account_id: int, user: str) -> dict:
         m.transfer_group_pass()
         m.pooled_pass()
         m.same_count_pass("in")
+        note_extras(conn, m.extras)
         byk = {i["key"]: i for i in open_}
         first_run = None
         methods: dict[str, int] = defaultdict(int)

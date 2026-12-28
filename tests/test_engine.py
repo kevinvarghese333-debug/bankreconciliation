@@ -1622,3 +1622,16 @@ def test_loan_payments_are_never_pooled_by_day_total(conn, tmp_path):
                    [("RAP/1/ 1 /XAVIER JOHN/", 700, 0), ("RAP/2/ 2 /YOUSUF ALI/", 300, 0)],
                    [dict(vno=1, name="ASHA", loan_ac="1", payment=600), dict(vno=2, name="BINU", loan_ac="2", payment=400)], confirmed=True)
     assert len(engine.open_items_as_of(conn, 1, r)) == 4
+
+
+def test_same_amount_collections_settled_by_count_and_surplus_marked(conn, tmp_path):
+    """28-12-2026 decision: 3 credits and 2 receipts of 800 with other names → two settled, the surplus stays open
+    and names every candidate."""
+    r, _, _ = _day(conn, tmp_path, 1, date(2026, 12, 5), 1000,
+                   [_upi("670000000001", "XAVIER", 800), _upi("670000000002", "YOUSUF", 800), _upi("670000000003", "ZUBAIR", 800)],
+                   [dict(vno=1, name="ASHA", loan_ac="1", instr="9001", receipt=800),
+                    dict(vno=2, name="BINU", loan_ac="2", instr="9002", receipt=800)], confirmed=True)
+    op = engine.open_items_as_of(conn, 1, r)
+    assert len(op) == 1 and op[0]["side"] == "bank" and op[0]["note"].startswith("One of 3 bank credits")
+    d = next(f for f in flags(conn, r) if f["code"] == "TIMING_BANK_CREDIT")["detail"]
+    assert all(n in d for n in ("XAVIER", "YOUSUF", "ZUBAIR")) and brs(conn, r)["clean"]
